@@ -607,10 +607,58 @@ function getRequiredRoleForRoute(pathname, method) {
   if (pathname.startsWith('/api/tally/') && method === 'POST') return 'manager';
   if (pathname === '/api/whatsapp/campaigns' && method === 'POST') return 'manager';
   if (pathname.startsWith('/api/whatsapp/campaigns/') && method === 'POST') return 'manager';
+  if (pathname === '/api/facebook/test-lead' && method === 'POST') return 'manager';
   if (pathname.startsWith('/api/facebook/campaigns/') && method === 'POST') return 'manager';
 
   // Default: any active authenticated role ('staff' | 'manager' | 'admin')
   return 'staff';
+}
+
+function listLocalBackupArchives() {
+  if (!fs.existsSync(BACKUP_DIR)) return [];
+  return fs.readdirSync(BACKUP_DIR)
+    .filter(f => f.startsWith('portal_accounting_backup_') && f.endsWith('.db'))
+    .map(f => {
+      const stats = fs.statSync(path.join(BACKUP_DIR, f));
+      return {
+        filename: f,
+        sizeBytes: stats.size,
+        sizeFormatted: (stats.size / 1024 / 1024).toFixed(2) + ' MB',
+        createdAt: stats.mtime.toISOString()
+      };
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function streamLocalBackupArchive(rawFilename, res) {
+  const filename = path.basename(rawFilename);
+  if (!/^portal_accounting_backup_[0-9_]+\.db$/.test(filename)) {
+    return sendJson(res, 400, { success: false, error: 'Invalid backup file requested' });
+  }
+  const filePath = path.join(BACKUP_DIR, filename);
+  if (!fs.existsSync(filePath)) {
+    return sendJson(res, 404, { success: false, error: 'Backup file not found' });
+  }
+  const stat = fs.statSync(filePath);
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream',
+    'Content-Disposition': `attachment; filename="${filename}"`,
+    'Content-Length': stat.size
+  });
+  return fs.createReadStream(filePath).pipe(res);
+}
+
+function isFullBackupAuthorized(database, user) {
+  if (!user) return false;
+  if (user.platform_role === 'platform_admin') return true;
+  if (!hasPermission(user, 'admin')) return false;
+  // In multi-tenant deployments (>1 active business), whole-DB SQLite backup/download is strictly Tier-1 Platform Admin only
+  try {
+    const activeCount = database.prepare("SELECT COUNT(*) as c FROM tenants WHERE status != 'template'").get()?.c || 0;
+    return activeCount <= 1;
+  } catch (_) {
+    return false;
+  }
 }
 
 const server = http.createServer(async (req, res) => {
@@ -1284,6 +1332,32 @@ const server = http.createServer(async (req, res) => {
         req
       });
       return sendJson(res, 200, bkp);
+    }
+
+    if (pathname === '/api/platform/backups' && method === 'GET') {
+      return sendJson(res, 200, { success: true, backups: listLocalBackupArchives() });
+    }
+
+    if (pathname === '/api/platform/backups/verify-restore' && method === 'POST') {
+      const b = await parseBody(req);
+      try {
+        const drillResult = verifyRestoreDrill(b.backup_file || null);
+        logPlatformAudit(rawDb, {
+          actorUser: currentUser,
+          action: 'PLATFORM_VERIFY_RESTORE_DRILL',
+          scope: 'system_health',
+          details: drillResult,
+          req
+        });
+        return sendJson(res, 200, drillResult);
+      } catch (err) {
+        return sendJson(res, 400, { success: false, error: err.message });
+      }
+    }
+
+    if (pathname.startsWith('/api/platform/backups/download/') && method === 'GET') {
+      const rawName = pathname.replace('/api/platform/backups/download/', '');
+      return streamLocalBackupArchive(rawName, res);
     }
 
     if (pathname === '/api/platform/audit-logs' && method === 'GET') {
@@ -5886,10 +5960,8 @@ const server = http.createServer(async (req, res) => {
         ? decryptCredential(settings.fb_app_secret, getMasterKey(rawDb))
         : (settings?.fb_app_secret || '');
 
-      if (appSecret) {
-        if (!signature || !verifyWebhookSignature(rawBody, signature, appSecret)) {
-          return sendJson(res, 401, { error: 'Invalid or missing Meta signature' });
-        }
+      if (!verifyWebhookSignature(rawBody, signature, appSecret)) {
+        return sendJson(res, 401, { error: 'Invalid or missing Meta HMAC signature / app secret' });
       }
 
       await handleWebhookEvent(body, db, async ({ fromPhone, bodyText }) => {
@@ -7309,6 +7381,9 @@ const server = http.createServer(async (req, res) => {
 
     // Automatic & Manual Database Backup with Restore Testing (Requirement 9)
     if (pathname === '/api/backup/run' && method === 'POST') {
+      if (!isFullBackupAuthorized(rawDb, currentUser)) {
+        return sendJson(res, 403, { success: false, code: 'PLATFORM_ADMIN_REQUIRED', error: 'Full multi-tenant DB backup requires Platform Admin privilege; use /api/tenant/export-workspace for single-tenant export.' });
+      }
       try {
         const backupRes = performBackup();
         logAudit(db, currentUser, 'CREATE_DATABASE_BACKUP', 'system', '0', { backupFile: backupRes.backupFile, size: backupRes.sizeBytes, integrity: backupRes.integrity }, req);
@@ -8330,6 +8405,9 @@ const server = http.createServer(async (req, res) => {
     // 10G. VERIFIED DATABASE BACKUP & RESTORE
     // ==============================================================
     if (pathname === '/api/backup/create' && method === 'POST') {
+      if (!isFullBackupAuthorized(rawDb, currentUser)) {
+        return sendJson(res, 403, { success: false, code: 'PLATFORM_ADMIN_REQUIRED', error: 'Full multi-tenant DB backup requires Platform Admin privilege; use /api/tenant/export-workspace for single-tenant export.' });
+      }
       try {
         const backupResult = performBackup();
         logAudit(db, currentUser, 'CREATE_DATABASE_BACKUP', 'system', 0, { backupFile: backupResult.backupFile, size: backupResult.sizeBytes }, req);
@@ -8340,6 +8418,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/backup/verify-restore' && method === 'POST') {
+      if (!isFullBackupAuthorized(rawDb, currentUser)) {
+        return sendJson(res, 403, { success: false, code: 'PLATFORM_ADMIN_REQUIRED', error: 'Full multi-tenant DB restore drill requires Platform Admin privilege.' });
+      }
       const b = await parseBody(req);
       try {
         const drillResult = verifyRestoreDrill(b.backup_file || null);
@@ -8351,45 +8432,17 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/backup/list' && method === 'GET') {
-      const backupDir = BACKUP_DIR;
-      if (!fs.existsSync(backupDir)) {
-        return sendJson(res, 200, { backups: [] });
+      if (!isFullBackupAuthorized(rawDb, currentUser)) {
+        return sendJson(res, 403, { success: false, code: 'PLATFORM_ADMIN_REQUIRED', error: 'Full multi-tenant DB backup listing requires Platform Admin privilege; use /api/tenant/export-workspace for single-tenant export.' });
       }
-
-      const files = fs.readdirSync(backupDir)
-        .filter(f => f.startsWith('portal_accounting_backup_') && f.endsWith('.db'))
-        .map(f => {
-          const stats = fs.statSync(path.join(backupDir, f));
-          return {
-            filename: f,
-            sizeBytes: stats.size,
-            sizeFormatted: (stats.size / 1024 / 1024).toFixed(2) + ' MB',
-            createdAt: stats.mtime.toISOString()
-          };
-        })
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-      return sendJson(res, 200, { backups: files });
+      return sendJson(res, 200, { backups: listLocalBackupArchives() });
     }
 
     if (pathname.startsWith('/api/backup/download/') && method === 'GET') {
-      const filename = path.basename(pathname.replace('/api/backup/download/', ''));
-      if (!/^portal_accounting_backup_[0-9_]+\.db$/.test(filename)) {
-        return sendJson(res, 400, { success: false, error: 'Invalid backup file requested' });
+      if (!isFullBackupAuthorized(rawDb, currentUser)) {
+        return sendJson(res, 403, { success: false, code: 'PLATFORM_ADMIN_REQUIRED', error: 'Full multi-tenant DB download requires Platform Admin privilege; use /api/tenant/export-workspace for single-tenant export.' });
       }
-
-      const filePath = path.join(BACKUP_DIR, filename);
-      if (!fs.existsSync(filePath)) {
-        return sendJson(res, 404, { success: false, error: 'Backup file not found' });
-      }
-
-      const stat = fs.statSync(filePath);
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Disposition': `attachment; filename="${filename}"`,
-        'Content-Length': stat.size
-      });
-      return fs.createReadStream(filePath).pipe(res);
+      return streamLocalBackupArchive(pathname.replace('/api/backup/download/', ''), res);
     }
 
     // ==============================================================
@@ -8649,8 +8702,8 @@ const server = http.createServer(async (req, res) => {
       }
       const includeToken = parsedUrl.query.include_token === '1';
       const settings = db.prepare('SELECT wa_webhook_verify_token FROM settings WHERE id = 1').get();
-      const actualToken = settings?.wa_webhook_verify_token || 'niti_entity_verify_token_2026';
-      const tokenForScript = includeToken ? actualToken : '<PASTE_SETTINGS_WEBHOOK_TOKEN>';
+      const actualToken = String(settings?.wa_webhook_verify_token || '').trim();
+      const tokenForScript = (includeToken && actualToken) ? actualToken : '<PASTE_SETTINGS_WEBHOOK_TOKEN>';
       const endpointUrl = parsedUrl.query.endpoint || 'http://127.0.0.1:3300/api/leads/google-forms';
       const script = generateGoogleAppsScript(tokenForScript, endpointUrl);
       return sendJson(res, 200, { success: true, endpoint: endpointUrl, script });

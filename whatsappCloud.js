@@ -282,9 +282,9 @@ function handleWebhookVerification(queryParams, db) {
   const challenge = getParam('hub.challenge');
 
   const settings = db.prepare('SELECT wa_webhook_verify_token FROM settings WHERE id = 1').get();
-  const configuredToken = settings?.wa_webhook_verify_token || 'niti_entity_verify_token_2026';
+  const configuredToken = String(settings?.wa_webhook_verify_token || '').trim();
 
-  if (mode === 'subscribe' && token === configuredToken) {
+  if (mode === 'subscribe' && configuredToken && token === configuredToken) {
     try {
       db.prepare(`
         UPDATE production_audit_checks
