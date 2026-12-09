@@ -7915,13 +7915,41 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname.startsWith('/api/daybook/adjustments/') && method === 'DELETE') {
-      const id = parseInt(pathname.split('/')[4]);
-      const origAdjJe = rawDb.prepare("SELECT id FROM journal_entries WHERE tenant_id = ? AND source_type = 'daybook_adjustment' AND source_id = ? AND status = 'posted'").get(currentUser.tenant_id, id);
-      if (origAdjJe) {
-        reverseJournalEntry(rawDb, currentUser.tenant_id, origAdjJe.id, getLocalDateString(), 'Daybook Cash Adjustment Removed', currentUser.id);
+      const id = parseInt(pathname.split('/')[4], 10);
+      if (!Number.isInteger(id) || id <= 0) {
+        return sendJson(res, 404, { success: false, error: 'Cash adjustment not found' });
       }
-      db.prepare('DELETE FROM daybook_adjustments WHERE id = ?').run(id);
-      logAudit(db, currentUser, 'DELETE_DAYBOOK_ADJUSTMENT', 'daybook_adjustments', id, null, req);
+      const existingAdj = rawDb.prepare(
+        'SELECT id, adjustment_date, type, category, amount FROM daybook_adjustments WHERE id = ? AND tenant_id = ?'
+      ).get(id, currentUser.tenant_id);
+      if (!existingAdj) {
+        return sendJson(res, 404, { success: false, error: 'Cash adjustment not found' });
+      }
+      const manageTx = !rawDb.__inAccountingTx;
+      if (manageTx) {
+        rawDb.exec('BEGIN IMMEDIATE;');
+        rawDb.__inAccountingTx = true;
+      }
+      let delRes;
+      try {
+        const origAdjJe = rawDb.prepare(
+          "SELECT id FROM journal_entries WHERE tenant_id = ? AND source_type = 'daybook_adjustment' AND source_id = ? AND status = 'posted'"
+        ).get(currentUser.tenant_id, id);
+        if (origAdjJe) {
+          reverseJournalEntry(rawDb, currentUser.tenant_id, origAdjJe.id, getLocalDateString(), 'Daybook Cash Adjustment Removed', currentUser.id);
+        }
+        delRes = rawDb.prepare('DELETE FROM daybook_adjustments WHERE id = ? AND tenant_id = ?').run(id, currentUser.tenant_id);
+        if (manageTx) rawDb.exec('COMMIT;');
+      } catch (err) {
+        if (manageTx) try { rawDb.exec('ROLLBACK;'); } catch (_) {}
+        throw err;
+      } finally {
+        if (manageTx) rawDb.__inAccountingTx = false;
+      }
+      if (!delRes || delRes.changes === 0) {
+        return sendJson(res, 404, { success: false, error: 'Cash adjustment not found' });
+      }
+      logAudit(db, currentUser, 'DELETE_DAYBOOK_ADJUSTMENT', 'daybook_adjustments', id, { type: existingAdj.type, amount: existingAdj.amount }, req);
       return sendJson(res, 200, { success: true, message: 'Cash adjustment removed.' });
     }
 
@@ -8317,10 +8345,30 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname.startsWith('/api/accounting/journals/') && pathname.endsWith('/reverse') && method === 'POST') {
       const jeId = parseInt(pathname.split('/')[4], 10);
+      if (!Number.isInteger(jeId) || jeId <= 0) {
+        return sendJson(res, 404, { success: false, error: 'Journal entry not found' });
+      }
       const b = await parseBody(req);
-      const rev = reverseJournalEntry(rawDb, currentUser.tenant_id, jeId, b.reversal_date || getLocalDateString(), b.reason || 'Manual Reversal', currentUser.id);
-      logAudit(db, currentUser, 'REVERSE_JOURNAL_ENTRY', 'journal_entries', jeId, { reversalEntryNo: rev.entryNo }, req);
-      return sendJson(res, 200, rev);
+      try {
+        const rev = reverseJournalEntry(rawDb, currentUser.tenant_id, jeId, b.reversal_date || getLocalDateString(), b.reason || 'Manual Reversal', currentUser.id);
+        logAudit(db, currentUser, 'REVERSE_JOURNAL_ENTRY', 'journal_entries', jeId, { reversalEntryNo: rev.entryNo }, req);
+        return sendJson(res, 200, rev);
+      } catch (revErr) {
+        const msg = String(revErr && revErr.message ? revErr.message : 'Unable to reverse journal entry');
+        if (msg === 'Journal entry not found') {
+          return sendJson(res, 404, { success: false, error: 'Journal entry not found' });
+        }
+        if (
+          msg === 'Journal entry is already reversed' ||
+          msg === 'Only posted journal entries can be reversed' ||
+          msg.includes('period') ||
+          msg.includes('CLOSED') ||
+          msg.includes('LOCKED')
+        ) {
+          return sendJson(res, 400, { success: false, error: msg });
+        }
+        throw revErr;
+      }
     }
 
     if (pathname === '/api/accounting/notes' && method === 'GET') {
