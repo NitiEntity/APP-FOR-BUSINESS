@@ -1,0 +1,14 @@
+{
+  "name": "niti-entity-cloud-gateway",
+  "version": "1.0.5",
+  "description": "High-Performance Zero-Exposure Meta Webhook Cloud Gateway for NITI ENTITY",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test_gateway.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "private": true
+}

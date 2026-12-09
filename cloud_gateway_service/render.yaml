@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: niti-entity-cloud-gateway
+    env: docker
+    dockerfilePath: Dockerfile
+    plan: starter
+    region: singapore
+    disk:
+      name: gateway-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: PORT
+        value: 8080
+      - key: DATA_DIR
+        value: /data
+      - key: WA_VERIFY_TOKEN
+        sync: false
+      - key: FB_VERIFY_TOKEN
+        sync: false
+      - key: FB_APP_SECRET
+        sync: false
+      - key: CLOUD_SYNC_TOKEN
+        generateValue: true

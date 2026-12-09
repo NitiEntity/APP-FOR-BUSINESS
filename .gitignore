@@ -1,0 +1,50 @@
+# Security, Encryption Keys & Credentials
+.env
+.env.*
+!.env.production.example
+.master_key
+connector_config.json
+*.key
+*.pem
+*.cert
+
+# Databases, WAL Files & Backups (NEVER commit customer or NITI ENTITY data)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.db.bak
+*.db.*
+*.sqlite
+*.sqlite3
+*.bak
+*_bak
+backups/
+storage/
+cloud_gateway_service/data/
+cloud_gateway_service/test_data/
+
+# Scratch, Dev/Audit Scripts & Legacy Files
+scratch/
+tests/
+scripts/*
+!scripts/create_platform_admin.js
+migrations/onboard_niti_entity_tenant.js
+console.log*
+r.name))
+verify_*.js
+update_db.js
+test.js
+
+# Node Dependencies & Logs
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+
+# Operating System
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store
