@@ -134,7 +134,115 @@ function ensureBillingAndSecuritySchema(rawDb) {
 
     CREATE INDEX IF NOT EXISTS idx_sub_inv_tenant ON subscription_invoices(tenant_id, id DESC);
     CREATE INDEX IF NOT EXISTS idx_prt_user ON password_reset_tokens(user_id, expires_at);
+
+    CREATE TABLE IF NOT EXISTS saas_plan_configs (
+      plan_code TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      monthly_price_inr REAL NOT NULL DEFAULT 0,
+      annual_price_inr REAL NOT NULL DEFAULT 0,
+      seat_limit INTEGER NOT NULL DEFAULT 3,
+      branch_limit INTEGER NOT NULL DEFAULT 1,
+      trial_days INTEGER NOT NULL DEFAULT 14,
+      sac_code TEXT NOT NULL DEFAULT '998314',
+      gst_rate REAL NOT NULL DEFAULT 18,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      features_json TEXT DEFAULT '[]',
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS saas_platform_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      free_trial_enabled INTEGER NOT NULL DEFAULT 1,
+      default_trial_days INTEGER NOT NULL DEFAULT 14,
+      renewal_reminder_days INTEGER NOT NULL DEFAULT 5,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
   `);
+
+  const insPlan = rawDb.prepare(`
+    INSERT OR IGNORE INTO saas_plan_configs (
+      plan_code, name, monthly_price_inr, annual_price_inr, seat_limit, branch_limit, trial_days, sac_code, gst_rate, is_active, features_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+  `);
+  for (const p of Object.values(SAAS_PLAN_CATALOG)) {
+    insPlan.run(
+      p.plan_code, p.name, p.monthly_price_inr, p.annual_price_inr, p.seat_limit,
+      p.branch_limit, p.trial_days, p.sac_code, p.gst_rate, JSON.stringify(p.features || [])
+    );
+  }
+  rawDb.prepare(`
+    INSERT OR IGNORE INTO saas_platform_settings (id, free_trial_enabled, default_trial_days, renewal_reminder_days)
+    VALUES (1, 1, 14, 5)
+  `).run();
+}
+
+function getPlanCatalog(rawDb) {
+  ensureBillingAndSecuritySchema(rawDb);
+  const rows = rawDb.prepare('SELECT * FROM saas_plan_configs WHERE is_active = 1 ORDER BY monthly_price_inr ASC').all();
+  const map = {};
+  for (const r of rows) {
+    let features = [];
+    try { features = JSON.parse(r.features_json || '[]'); } catch (_) {}
+    map[r.plan_code] = { ...r, features };
+  }
+  return Object.keys(map).length > 0 ? map : { ...SAAS_PLAN_CATALOG };
+}
+
+function getPlatformBillingConfig(rawDb) {
+  ensureBillingAndSecuritySchema(rawDb);
+  return rawDb.prepare('SELECT id, free_trial_enabled, default_trial_days, renewal_reminder_days, updated_at FROM saas_platform_settings WHERE id = 1').get()
+    || { id: 1, free_trial_enabled: 1, default_trial_days: 14, renewal_reminder_days: 5 };
+}
+
+function updatePlanConfig(rawDb, actorUser, planCode, payload = {}, req = null) {
+  ensureBillingAndSecuritySchema(rawDb);
+  const existing = rawDb.prepare('SELECT * FROM saas_plan_configs WHERE plan_code = ?').get(planCode);
+  if (!existing) throw new Error('Plan code not found');
+
+  const name = String(payload.name || existing.name).trim();
+  const monthlyPrice = payload.monthly_price_inr !== undefined ? Math.max(0, round2(payload.monthly_price_inr)) : existing.monthly_price_inr;
+  const annualPrice = payload.annual_price_inr !== undefined ? Math.max(0, round2(payload.annual_price_inr)) : existing.annual_price_inr;
+  const seatLimit = payload.seat_limit !== undefined ? Math.max(1, Math.min(9999, parseInt(payload.seat_limit, 10) || 1)) : existing.seat_limit;
+  const branchLimit = payload.branch_limit !== undefined ? Math.max(1, Math.min(999, parseInt(payload.branch_limit, 10) || 1)) : existing.branch_limit;
+  const trialDays = payload.trial_days !== undefined ? Math.max(0, Math.min(90, parseInt(payload.trial_days, 10) || 0)) : existing.trial_days;
+  const isActive = payload.is_active !== undefined ? (payload.is_active ? 1 : 0) : existing.is_active;
+
+  rawDb.prepare(`
+    UPDATE saas_plan_configs
+    SET name = ?, monthly_price_inr = ?, annual_price_inr = ?, seat_limit = ?, branch_limit = ?, trial_days = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE plan_code = ?
+  `).run(name, monthlyPrice, annualPrice, seatLimit, branchLimit, trialDays, isActive, planCode);
+
+  logPlatformAudit(rawDb, {
+    actorUser,
+    action: 'UPDATE_SAAS_PLAN_CONFIG',
+    scope: 'subscription_billing',
+    details: { plan_code: planCode, monthlyPrice, annualPrice, seatLimit, branchLimit, trialDays, isActive },
+    req
+  });
+  return rawDb.prepare('SELECT * FROM saas_plan_configs WHERE plan_code = ?').get(planCode);
+}
+
+function updatePlatformBillingConfig(rawDb, actorUser, payload = {}, req = null) {
+  const cur = getPlatformBillingConfig(rawDb);
+  const freeTrialEnabled = payload.free_trial_enabled !== undefined ? (payload.free_trial_enabled ? 1 : 0) : cur.free_trial_enabled;
+  const defaultTrialDays = payload.default_trial_days !== undefined ? Math.max(0, Math.min(90, parseInt(payload.default_trial_days, 10) || 0)) : cur.default_trial_days;
+  const reminderDays = payload.renewal_reminder_days !== undefined ? Math.max(1, Math.min(30, parseInt(payload.renewal_reminder_days, 10) || 5)) : cur.renewal_reminder_days;
+
+  rawDb.prepare(`
+    UPDATE saas_platform_settings
+    SET free_trial_enabled = ?, default_trial_days = ?, renewal_reminder_days = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = 1
+  `).run(freeTrialEnabled, defaultTrialDays, reminderDays);
+
+  logPlatformAudit(rawDb, {
+    actorUser,
+    action: 'UPDATE_PLATFORM_BILLING_SETTINGS',
+    scope: 'subscription_billing',
+    details: { freeTrialEnabled, defaultTrialDays, reminderDays },
+    req
+  });
+  return getPlatformBillingConfig(rawDb);
 }
 
 function getEffectiveSubscriptionState(rawDb, tenantId) {
@@ -174,10 +282,29 @@ function getEffectiveSubscriptionState(rawDb, tenantId) {
     trialDaysRemaining = Math.max(0, Math.ceil((new Date(sub.trial_ends_at).getTime() - Date.now()) / 86400000));
   }
 
+  let periodDaysRemaining = null;
+  if (effectiveStatus === 'active' && sub.current_period_end) {
+    periodDaysRemaining = Math.max(0, Math.ceil((new Date(sub.current_period_end).getTime() - Date.now()) / 86400000));
+  }
+
+  const reminderThreshold = getPlatformBillingConfig(rawDb).renewal_reminder_days || 5;
+  const daysToExpiry = effectiveStatus === 'trial' ? trialDaysRemaining : periodDaysRemaining;
+  const dueSoon = (daysToExpiry !== null && daysToExpiry <= reminderThreshold) || ['expired', 'past_due'].includes(effectiveStatus);
+  const renewal_reminder = dueSoon
+    ? {
+        dueSoon: true,
+        daysRemaining: daysToExpiry || 0,
+        message: effectiveStatus === 'expired' || effectiveStatus === 'past_due'
+          ? 'Your subscription plan needs renewal to keep adding new bills.'
+          : `Your plan ends in ${daysToExpiry} day(s). Renew early to avoid interruption.`
+      }
+    : { dueSoon: false, daysRemaining: daysToExpiry, message: '' };
+
   return {
     ...sub,
     effective_status: effectiveStatus,
     trial_days_remaining: trialDaysRemaining,
+    renewal_reminder,
     is_write_blocked: ['expired', 'past_due', 'cancelled', 'suspended'].includes(effectiveStatus),
     live_payments_enabled: isLivePaymentsEnabled()
   };
@@ -236,7 +363,8 @@ function computeSaasGst(baseAmount, tenantState, platformHomeState = 'Assam', gs
 
 function createBillingCheckout(rawDb, tenantId, { plan_code = 'growth', billing_cycle = 'monthly', customer_gstin = '', state_name = '' } = {}) {
   ensureBillingAndSecuritySchema(rawDb);
-  const plan = SAAS_PLAN_CATALOG[plan_code];
+  const catalog = getPlanCatalog(rawDb);
+  const plan = catalog[plan_code];
   if (!plan) throw new Error('Invalid subscription plan code');
   const cycle = billing_cycle === 'annual' ? 'annual' : 'monthly';
   const basePrice = cycle === 'annual' ? plan.annual_price_inr : plan.monthly_price_inr;
@@ -332,7 +460,8 @@ function processVerifiedBillingWebhook(rawDb, rawBody, signatureHeader, explicit
   }
 
   const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex');
-  const plan = SAAS_PLAN_CATALOG[invoice.plan_code] || SAAS_PLAN_CATALOG.growth;
+  const catalog = getPlanCatalog(rawDb);
+  const plan = catalog[invoice.plan_code] || catalog.growth || SAAS_PLAN_CATALOG.growth;
 
   rawDb.exec('BEGIN IMMEDIATE;');
   try {
@@ -385,7 +514,8 @@ function processVerifiedBillingWebhook(rawDb, rawBody, signatureHeader, explicit
 
 function changeTenantSubscriptionPlan(rawDb, tenantId, { plan_code, billing_cycle = 'monthly', actorUser = null, req = null }) {
   ensureBillingAndSecuritySchema(rawDb);
-  const plan = SAAS_PLAN_CATALOG[plan_code];
+  const catalog = getPlanCatalog(rawDb);
+  const plan = catalog[plan_code];
   if (!plan) throw new Error('Invalid subscription plan code');
 
   const currentSub = rawDb.prepare('SELECT status, is_lifetime_free FROM tenant_subscriptions WHERE tenant_id = ?').get(tenantId);
@@ -448,13 +578,14 @@ function cancelTenantSubscription(rawDb, tenantId, { reason = '', actorUser = nu
 function getTenantBillingSummary(rawDb, tenantId) {
   const subscription = getEffectiveSubscriptionState(rawDb, tenantId);
   const invoices = rawDb.prepare('SELECT * FROM subscription_invoices WHERE tenant_id = ? ORDER BY id DESC LIMIT 30').all(tenantId);
+  const catalog = getPlanCatalog(rawDb);
 
   const activeUsers = rawDb.prepare("SELECT COUNT(*) as c FROM users WHERE tenant_id = ? AND is_active = 1 AND platform_role = 'none'").get(tenantId).c;
   const activeBranches = rawDb.prepare('SELECT COUNT(*) as c FROM tenant_branches WHERE tenant_id = ? AND is_active = 1').get(tenantId).c;
 
   return {
     subscription,
-    plans: Object.values(SAAS_PLAN_CATALOG),
+    plans: Object.values(catalog),
     usage: {
       activeUsers,
       seatLimit: subscription?.seat_limit || 10,
@@ -531,6 +662,10 @@ module.exports = {
   isLivePaymentsEnabled,
   getBillingWebhookSecret,
   ensureBillingAndSecuritySchema,
+  getPlanCatalog,
+  getPlatformBillingConfig,
+  updatePlanConfig,
+  updatePlatformBillingConfig,
   getEffectiveSubscriptionState,
   enforceSubscriptionStanding,
   createBillingCheckout,

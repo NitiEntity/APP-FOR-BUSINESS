@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>PortalLedger - Indian Shop Accounting &amp; TallyPrime Hub</title>
+  <title>NITI ENTITY Business Connect — Simple Business &amp; Accounting SaaS</title>
   <!-- Tailwind CSS with Dark Mode -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -101,46 +101,46 @@
           </div>
           <button onclick="switchTab('dashboard')" id="tab-btn-dashboard" class="tab-btn sidebar-item-active w-full px-3 py-2 rounded-lg flex items-center justify-between text-left transition group">
             <div class="flex items-center space-x-2.5">
-              <i class="ph-bold ph-squares-four text-base text-cyan-400"></i>
-              <span class="sidebar-label font-bold text-white">Dashboard</span>
+              <i class="ph-bold ph-house text-base text-cyan-400"></i>
+              <span class="sidebar-label font-bold text-white" data-simple-text="My Business" data-adv-text="Dashboard">My Business</span>
             </div>
           </button>
           <button onclick="switchTab('sales')" id="tab-btn-sales" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
             <div class="flex items-center space-x-2.5">
               <i class="ph-bold ph-receipt text-base text-indigo-400"></i>
-              <span class="sidebar-label">Sales &amp; POS</span>
+              <span class="sidebar-label" data-simple-text="My Bills &amp; Sales" data-adv-text="Sales &amp; POS">My Bills &amp; Sales</span>
             </div>
-            <span class="text-[9px] font-bold bg-indigo-500/20 text-indigo-300 px-1.5 py-0.2 rounded border border-indigo-500/30 sidebar-label">Reverse GST</span>
+            <span data-advanced-only="true" class="text-[9px] font-bold bg-indigo-500/20 text-indigo-300 px-1.5 py-0.2 rounded border border-indigo-500/30 sidebar-label">Reverse GST</span>
           </button>
           <button onclick="switchTab('items')" id="tab-btn-items" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
             <div class="flex items-center space-x-2.5">
               <i class="ph-bold ph-package text-base text-emerald-400"></i>
-              <span class="sidebar-label">Items &amp; Inventory</span>
+              <span class="sidebar-label" data-simple-text="My Products &amp; Stock" data-adv-text="Items &amp; Inventory">My Products &amp; Stock</span>
             </div>
-            <span class="text-[9px] font-bold bg-emerald-500/20 text-emerald-300 px-1.5 py-0.2 rounded border border-emerald-500/30 sidebar-label">Stationery</span>
+            <span data-advanced-only="true" class="text-[9px] font-bold bg-emerald-500/20 text-emerald-300 px-1.5 py-0.2 rounded border border-emerald-500/30 sidebar-label">Catalog</span>
           </button>
           <button onclick="switchTab('purchases')" id="tab-btn-purchases" data-module="inventory_stock" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
             <div class="flex items-center space-x-2.5">
               <i class="ph-bold ph-shopping-cart text-base text-amber-400"></i>
-              <span class="sidebar-label">Purchases &amp; Inward</span>
+              <span class="sidebar-label" data-simple-text="Money You Need to Pay" data-adv-text="Purchases &amp; Inward">Money You Need to Pay</span>
             </div>
           </button>
           <button onclick="switchTab('khata')" id="tab-btn-khata" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
             <div class="flex items-center space-x-2.5">
               <i class="ph-bold ph-users-three text-base text-sky-400"></i>
-              <span class="sidebar-label">Customer 360 &amp; Khata</span>
+              <span class="sidebar-label" data-simple-text="My Customers" data-adv-text="Customer 360 &amp; Khata">My Customers</span>
             </div>
           </button>
           <button onclick="switchTab('daybook')" id="tab-btn-daybook" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
             <div class="flex items-center space-x-2.5">
               <i class="ph-bold ph-book-open text-base text-violet-400"></i>
-              <span class="sidebar-label">Daybook &amp; Cashflow</span>
+              <span class="sidebar-label" data-simple-text="My Business Reports" data-adv-text="Daybook &amp; Cashflow">My Business Reports</span>
             </div>
           </button>
         </div>
 
         <!-- Group 2: CRM & Task Operations -->
-        <div class="space-y-0.5" data-module-group="crm_pipeline">
+        <div class="space-y-0.5" data-module-group="crm_pipeline" data-advanced-only="true">
           <div class="sidebar-group-title px-3 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
             CRM &amp; Operations
           </div>
@@ -199,7 +199,7 @@
         </div>
 
         <!-- Group 3: Marketing & Local SEO -->
-        <div class="space-y-0.5">
+        <div class="space-y-0.5" data-advanced-only="true">
           <div class="sidebar-group-title px-3 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
             Marketing &amp; Growth
           </div>
@@ -236,32 +236,32 @@
         <!-- Group 4: Integrations & System -->
         <div class="space-y-0.5">
           <div class="sidebar-group-title px-3 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            Accounting &amp; System
+            Account &amp; Settings
           </div>
-          <button onclick="switchTab('automation')" id="tab-btn-automation" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
+          <button onclick="switchTab('automation')" id="tab-btn-automation" data-advanced-only="true" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
             <div class="flex items-center space-x-2.5">
               <i class="ph-bold ph-robot text-base text-purple-400"></i>
               <span class="sidebar-label">Automations</span>
             </div>
           </button>
-          <button onclick="switchTab('tally')" id="tab-btn-tally" data-module="accounting_connector" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
+          <button onclick="switchTab('tally')" id="tab-btn-tally" data-module="accounting_connector" data-advanced-only="true" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
             <div class="flex items-center space-x-2.5">
               <i class="ph-bold ph-cloud-arrow-up text-base text-cyan-400"></i>
               <span class="sidebar-label">Accounting Hub &amp; Sync</span>
             </div>
             <span id="badge-queue-pending" class="bg-amber-400 text-slate-950 font-bold px-1.5 py-0.2 rounded-full text-[10px] sidebar-label">0</span>
           </button>
-          <button onclick="switchTab('audit')" id="tab-btn-audit" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
+          <button onclick="switchTab('audit')" id="tab-btn-audit" data-advanced-only="true" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
             <div class="flex items-center space-x-2.5">
               <i class="ph-bold ph-shield-check text-base text-emerald-400"></i>
               <span class="sidebar-label">Production Audit</span>
             </div>
-            <span class="text-[9px] font-bold bg-emerald-500/20 text-emerald-300 px-1 py-0.2 rounded border border-emerald-500/30 sidebar-label">Phase 7</span>
+            <span class="text-[9px] font-bold bg-emerald-500/20 text-emerald-300 px-1 py-0.2 rounded border border-emerald-500/30 sidebar-label">Status</span>
           </button>
           <button onclick="switchTab('settings')" id="tab-btn-settings" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
             <div class="flex items-center space-x-2.5">
               <i class="ph-bold ph-gear text-base text-slate-400"></i>
-              <span class="sidebar-label">Settings</span>
+              <span class="sidebar-label" data-simple-text="Settings &amp; Plan" data-adv-text="Settings">Settings &amp; Plan</span>
             </div>
           </button>
           <button onclick="switchTab('platform')" id="tab-btn-platform" class="hidden tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group border border-purple-500/30 bg-purple-950/20">
@@ -291,7 +291,7 @@
       </div>
 
       <!-- Tally Connectivity Pill (Honest Tri-State: Connected / Disconnected / Not Yet Tested) -->
-      <div id="tally-status-pill" class="bg-slate-900/60 border border-slate-800 rounded-lg p-2 flex items-center justify-between text-[11px]">
+      <div id="tally-status-pill" data-advanced-only="true" class="bg-slate-900/60 border border-slate-800 rounded-lg p-2 flex items-center justify-between text-[11px]">
         <div class="flex items-center space-x-1.5 cursor-pointer" onclick="testTallyConnectionInteractive()" title="Click to test live connection to TallyPrime">
           <span id="tally-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
           <span id="tally-status-text" class="text-slate-300 font-mono sidebar-label">Tally: Not Tested</span>
@@ -335,10 +335,10 @@
         </button>
         <div>
           <h2 id="top-active-tab-title" class="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white leading-none">
-            Dashboard
+            My Business
           </h2>
           <span class="text-[10px] text-slate-400 dark:text-slate-500 leading-none mt-0.5 block">
-            Enterprise GST Accounting, Billing &amp; CRM Suite
+            NITI ENTITY Business Connect
           </span>
         </div>
       </div>
@@ -358,14 +358,18 @@
 
       <!-- Right: Workspace Branch & Action Pills -->
       <div class="flex items-center space-x-2">
+        <button type="button" id="btn-ui-mode-toggle" onclick="toggleUiMode()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm flex items-center space-x-1.5 transition active:scale-95" title="Switch between Simple Business Mode and Accountant / Advanced Mode">
+          <i id="ui-mode-icon" class="ph-bold ph-sparkle text-sm"></i>
+          <span id="ui-mode-label">Simple Mode</span>
+        </button>
         <span id="top-workspace-slug" class="hidden sm:inline-block text-[10px] font-mono px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-cyan-300 border border-indigo-200 dark:border-indigo-800/60">workspace</span>
         <select id="top-branch-switcher" onchange="switchActiveBranch(this.value)" title="Active Business Branch" class="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold hidden"></select>
-        <button onclick="syncMastersFromTally(false)" data-module="accounting_connector" title="Fetch new ledgers and items added in Tally Prime" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center space-x-1 transition active:scale-95">
+        <button onclick="syncMastersFromTally(false)" data-module="accounting_connector" data-advanced-only="true" title="Fetch new ledgers and items added in Tally Prime" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center space-x-1 transition active:scale-95">
           <i class="ph-bold ph-arrows-clockwise text-indigo-500 dark:text-cyan-400"></i>
           <span class="hidden sm:inline">Sync Masters</span>
         </button>
 
-        <button onclick="processQueueNow()" data-module="accounting_connector" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 shadow-sm flex items-center space-x-1.5 transition active:scale-95">
+        <button onclick="processQueueNow()" data-module="accounting_connector" data-advanced-only="true" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 shadow-sm flex items-center space-x-1.5 transition active:scale-95">
           <i class="ph-bold ph-arrows-merge text-sm"></i>
           <span>Sync Tally</span>
         </button>
@@ -380,9 +384,117 @@
     <!-- TAB 1: EXECUTIVE DASHBOARD & BUSINESS ANALYTICS                 -->
     <!-- ============================================================== -->
     <section id="tab-dashboard" class="tab-content space-y-6">
-      
-      <!-- Top Overview Metrics Bar -->
-      <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+
+      <!-- ============================================================ -->
+      <!-- SIMPLE GRADE-1-FRIENDLY HOME DASHBOARD ("My Business")       -->
+      <!-- ============================================================ -->
+      <div id="simple-home-dashboard" class="space-y-6">
+        <div class="bg-gradient-to-r from-indigo-700 via-indigo-600 to-sky-600 rounded-2xl p-6 text-white shadow-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h1 class="text-2xl sm:text-3xl font-display font-extrabold tracking-tight">My Business</h1>
+            <p class="text-sm sm:text-base text-indigo-100 mt-1 font-medium">Hello! What would you like to do today?</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <div id="simple-sub-banner" class="px-3.5 py-2 rounded-xl bg-white/15 backdrop-blur-sm border border-white/25 text-xs font-bold flex items-center gap-2">
+              <i class="ph-bold ph-crown text-amber-300 text-base"></i>
+              <span id="simple-sub-banner-text">Checking your plan...</span>
+            </div>
+            <button type="button" onclick="setUiMode('advanced')" class="px-3.5 py-2 rounded-xl bg-slate-950/35 hover:bg-slate-950/55 border border-white/25 text-xs font-bold transition">
+              Accountant / Advanced View &rarr;
+            </button>
+          </div>
+        </div>
+
+        <!-- 5 Simple Everyday Summary Cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div class="bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 shadow-sm">
+            <div class="text-xs font-bold text-emerald-700 dark:text-emerald-400">Money received today</div>
+            <div id="simple-money-in-today" class="text-2xl font-black text-slate-900 dark:text-white mt-1.5">₹0.00</div>
+            <div class="text-[11px] text-slate-500 mt-1">Cash, UPI &amp; Bank coming in</div>
+          </div>
+          <div class="bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-rose-200 dark:border-rose-900/60 shadow-sm">
+            <div class="text-xs font-bold text-rose-700 dark:text-rose-400">Money spent today</div>
+            <div id="simple-money-out-today" class="text-2xl font-black text-slate-900 dark:text-white mt-1.5">₹0.00</div>
+            <div class="text-[11px] text-slate-500 mt-1">Bills, expenses &amp; payouts</div>
+          </div>
+          <div class="bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 shadow-sm">
+            <div class="text-xs font-bold text-indigo-700 dark:text-indigo-400">Sales this month</div>
+            <div id="simple-sales-month" class="text-2xl font-black text-slate-900 dark:text-white mt-1.5">₹0.00</div>
+            <div class="text-[11px] text-slate-500 mt-1">Total bills this month</div>
+          </div>
+          <button type="button" onclick="switchTab('khata')" class="text-left bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-amber-200 dark:border-amber-900/60 shadow-sm hover:border-amber-400 transition">
+            <div class="text-xs font-bold text-amber-700 dark:text-amber-400">Money customers owe you</div>
+            <div id="simple-customers-owe" class="text-2xl font-black text-slate-900 dark:text-white mt-1.5">₹0.00</div>
+            <div class="text-[11px] text-slate-500 mt-1">Click to collect payments</div>
+          </button>
+          <button type="button" onclick="switchTab('purchases')" class="text-left bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm hover:border-indigo-400 transition">
+            <div class="text-xs font-bold text-slate-700 dark:text-slate-300">Money you need to pay</div>
+            <div id="simple-bills-to-pay" class="text-2xl font-black text-slate-900 dark:text-white mt-1.5">₹0.00</div>
+            <div class="text-[11px] text-slate-500 mt-1">Bills due to suppliers</div>
+          </button>
+        </div>
+
+        <!-- 10 Large Touch-Friendly Main Buttons -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+          <button type="button" onclick="openSimpleWizard('sale')" class="p-5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-md flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+            <i class="ph-bold ph-plus-circle text-3xl text-cyan-200"></i>
+            <span class="text-sm sm:text-base font-extrabold">New Sale</span>
+            <span class="text-[11px] text-indigo-100">Make a bill for a customer</span>
+          </button>
+          <button type="button" onclick="openSimpleWizard('money_in')" class="p-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-md flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+            <i class="ph-bold ph-arrow-down-left text-3xl text-emerald-100"></i>
+            <span class="text-sm sm:text-base font-extrabold">Add Money Received</span>
+            <span class="text-[11px] text-emerald-100">Cash or online payment in</span>
+          </button>
+          <button type="button" onclick="openSimpleWizard('expense')" class="p-5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white shadow-md flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+            <i class="ph-bold ph-arrow-up-right text-3xl text-rose-100"></i>
+            <span class="text-sm sm:text-base font-extrabold">Add Money Spent</span>
+            <span class="text-[11px] text-rose-100">Record rent, bills or expenses</span>
+          </button>
+          <button type="button" onclick="openSimpleCustomerAction()" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-sky-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+            <i class="ph-bold ph-users text-3xl text-sky-500"></i>
+            <span class="text-sm sm:text-base font-extrabold">My Customers</span>
+            <span class="text-[11px] text-slate-500">Add or view your customers</span>
+          </button>
+          <button type="button" onclick="switchTab('items')" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-emerald-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+            <i class="ph-bold ph-tag text-3xl text-emerald-500"></i>
+            <span class="text-sm sm:text-base font-extrabold">My Products</span>
+            <span class="text-[11px] text-slate-500">Things or services you sell</span>
+          </button>
+          <button type="button" onclick="openSimpleStockView()" id="btn-simple-my-stock" data-module="inventory_stock" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-amber-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+            <i class="ph-bold ph-package text-3xl text-amber-500"></i>
+            <span class="text-sm sm:text-base font-extrabold">My Stock</span>
+            <span class="text-[11px] text-slate-500">Check how many items remain</span>
+          </button>
+          <button type="button" onclick="switchTab('sales')" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-indigo-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+            <i class="ph-bold ph-files text-3xl text-indigo-500"></i>
+            <span class="text-sm sm:text-base font-extrabold">My Bills</span>
+            <span class="text-[11px] text-slate-500">See and print past bills</span>
+          </button>
+          <button type="button" onclick="openSimpleReports()" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-violet-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+            <i class="ph-bold ph-chart-bar text-3xl text-violet-500"></i>
+            <span class="text-sm sm:text-base font-extrabold">My Reports</span>
+            <span class="text-[11px] text-slate-500">See sales, cash &amp; profit</span>
+          </button>
+          <button type="button" onclick="openSimpleGst()" id="btn-simple-my-gst" data-module="gst_compliance" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-teal-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+            <i class="ph-bold ph-percent text-3xl text-teal-500"></i>
+            <span class="text-sm sm:text-base font-extrabold">My GST</span>
+            <span class="text-[11px] text-slate-500">Easy tax summary &amp; export</span>
+          </button>
+          <button type="button" onclick="openSimpleHelpModal()" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-cyan-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+            <i class="ph-bold ph-lifebuoy text-3xl text-cyan-500"></i>
+            <span class="text-sm sm:text-base font-extrabold">Get Help</span>
+            <span class="text-[11px] text-slate-500">Simple step-by-step guide</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- ============================================================ -->
+      <!-- ADVANCED ACCOUNTING DASHBOARD (ACCOUNTANTS / ADVANCED MODE)  -->
+      <!-- ============================================================ -->
+      <div id="advanced-home-dashboard" class="hidden space-y-6">
+        <!-- Top Overview Metrics Bar -->
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
           <div>
             <span class="text-[11px] text-slate-500 font-bold uppercase tracking-wider">Today's Sales</span>
@@ -637,6 +749,7 @@
           </div>
         </button>
       </div>
+      </div><!-- End #advanced-home-dashboard -->
 
     </section>
 
@@ -7677,6 +7790,61 @@
   </div>
 
   <!-- ============================================================== -->
+  <!-- SIMPLE GUIDED STEP-BY-STEP WORKFLOW WIZARD MODAL -->
+  <div id="simple-wizard-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[85] flex items-center justify-center p-4 overflow-y-auto hidden">
+    <div class="w-full max-w-lg bg-white dark:bg-[#0d1322] rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden my-6">
+      <div class="bg-gradient-to-r from-indigo-600 to-sky-600 px-6 py-4 text-white flex items-center justify-between">
+        <div>
+          <h3 id="simple-wiz-title" class="text-lg font-display font-extrabold">New Sale</h3>
+          <p id="simple-wiz-step-text" class="text-xs text-indigo-100 mt-0.5">Step 1 of 5</p>
+        </div>
+        <button type="button" onclick="closeSimpleWizard()" class="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white">
+          <i class="ph-bold ph-x text-lg"></i>
+        </button>
+      </div>
+      <div id="simple-wiz-body" class="p-6 space-y-4 text-sm text-slate-800 dark:text-slate-100"></div>
+      <div id="simple-wiz-error" class="mx-6 mb-3 hidden p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold"></div>
+      <div class="px-6 py-4 bg-slate-50 dark:bg-slate-900/60 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <button type="button" id="btn-wiz-back" onclick="simpleWizardPrev()" class="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-bold text-slate-700 dark:text-slate-200">&larr; Back</button>
+        <div class="flex items-center space-x-2">
+          <button type="button" id="btn-wiz-next" onclick="simpleWizardNext()" class="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-extrabold shadow-md">Next &rarr;</button>
+          <button type="button" id="btn-wiz-save" onclick="submitSimpleWizard()" class="hidden px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold shadow-md">Save &amp; Finish</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SIMPLE GET HELP MODAL -->
+  <div id="simple-help-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[85] flex items-center justify-center p-4 overflow-y-auto hidden">
+    <div class="w-full max-w-lg bg-white dark:bg-[#0d1322] rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 p-6 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+        <h3 class="text-lg font-display font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+          <i class="ph-bold ph-lifebuoy text-cyan-500 text-xl"></i>
+          <span>Easy Business Guide</span>
+        </h3>
+        <button type="button" onclick="document.getElementById('simple-help-modal').classList.add('hidden')" class="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500"><i class="ph-bold ph-x"></i></button>
+      </div>
+      <div class="space-y-3 text-sm text-slate-700 dark:text-slate-300">
+        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+          <div class="font-bold text-slate-900 dark:text-white">1. How to make a sale bill</div>
+          <p class="text-xs text-slate-500 mt-0.5">Click <strong>New Sale</strong>, pick your customer, pick the item, check the amount and tax, then click <strong>Save Bill</strong>.</p>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+          <div class="font-bold text-slate-900 dark:text-white">2. How to record rent, tea, or shop expenses</div>
+          <p class="text-xs text-slate-500 mt-0.5">Click <strong>Add Money Spent</strong>, choose what you bought, enter the amount, and save.</p>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+          <div class="font-bold text-slate-900 dark:text-white">3. Need detailed Accountant Reports or Tally Sync?</div>
+          <p class="text-xs text-slate-500 mt-0.5">Click <strong>Accountant / Advanced View</strong> anytime at the top to see full Trial Balance, Journals, GST Reports, and Connectors.</p>
+        </div>
+      </div>
+      <div class="flex flex-wrap justify-between gap-2 pt-2">
+        <button type="button" onclick="document.getElementById('simple-help-modal').classList.add('hidden'); openSimpleWizard('customer');" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">+ Add Customer</button>
+        <button type="button" onclick="document.getElementById('simple-help-modal').classList.add('hidden'); switchTab('settings');" class="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold">Open Settings &amp; Plan</button>
+      </div>
+    </div>
+  </div>
+
   <!-- FAIL-CLOSED AUTHENTICATION & BUSINESS ONBOARDING GATE OVERLAY  -->
   <!-- ============================================================== -->
   <div id="auth-gate-overlay" class="fixed inset-0 bg-slate-950/95 backdrop-blur-md z-[90] flex items-center justify-center p-4 overflow-y-auto hidden">
@@ -7807,7 +7975,7 @@
         <!-- Step 2 -->
         <div id="ob-step-2" class="space-y-3 hidden">
           <div>
-            <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Business Industry</label>
+            <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">What type of business do you run? *</label>
             <select id="ob-industry" class="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"></select>
           </div>
           <div>

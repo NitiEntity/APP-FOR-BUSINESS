@@ -153,6 +153,11 @@ const { BACKUP_DIR, performBackup, verifyBackupIntegrity, listBackupHistory, ver
 const {
   SAAS_PLAN_CATALOG,
   ensureBillingAndSecuritySchema,
+  getPlanCatalog,
+  getPlatformBillingConfig,
+  updatePlanConfig,
+  updatePlatformBillingConfig,
+  getEffectiveSubscriptionState,
   enforceSubscriptionStanding,
   createBillingCheckout,
   processVerifiedBillingWebhook,
@@ -537,6 +542,7 @@ function isPublicApiRoute(pathname, method) {
   if (pathname === '/api/tenants/register' && method === 'POST') return true;
   if (pathname === '/api/billing/webhook' && method === 'POST') return true;
   if (pathname === '/api/public/catalog' && method === 'GET') return true;
+  if (pathname === '/api/plans' && method === 'GET') return true;
   if (pathname === '/api/leads/website' && method === 'POST') return true;
   if (pathname === '/api/leads/google-forms' && method === 'POST') return true;
   if (pathname === '/api/whatsapp/webhook' && (method === 'GET' || method === 'POST')) return true;
@@ -877,13 +883,21 @@ const server = http.createServer(async (req, res) => {
         needsBootstrap: needsBootstrap(rawDb),
         needsOwnerBootstrap: needsOwnerBootstrap(rawDb),
         industries: [
-          { id: 'retail_shop', name: 'Retail Shop / Storefront', description: 'Inventory items, barcode/SKU stock tracking & fast POS billing' },
-          { id: 'service_provider', name: 'Service Provider / Digital Center', description: 'Online portal services, documentation, statutory renewals & CRM' },
-          { id: 'traders_distributors', name: 'Traders & Wholesalers', description: 'B2B GST invoicing, supplier bills, credit Khata & purchase ITC' },
-          { id: 'professional_firm', name: 'Professional Firm / Consultancy', description: 'Quotations, client retainers, SAC billing & advisory' },
-          { id: 'agency_marketing', name: 'Agency / Sales-Driven Business', description: 'Lead pipeline, WhatsApp & Meta enquiries, quotations & team follow-ups' },
-          { id: 'general', name: 'General Mixed Business', description: 'Combined products & services workspace' }
+          { id: 'shop', name: 'Shop / Local Store', description: 'Simple daily billing, customers & cash tracking' },
+          { id: 'retail_shop', name: 'Retail Store', description: 'Barcode/SKU stock tracking & fast counter billing' },
+          { id: 'service_provider', name: 'Service Provider', description: 'Service bills, bookings & customer follow-ups' },
+          { id: 'freelancer', name: 'Freelancer', description: 'Simple client invoices & payments (no stock clutter)' },
+          { id: 'consultant', name: 'Consultant / Advisor', description: 'Retainers, advisory bills & tax tracking (no stock clutter)' },
+          { id: 'restaurant', name: 'Restaurant / Cafe', description: 'Fast food billing, kitchen items & daily cash' },
+          { id: 'bakery', name: 'Bakery / Food Shop', description: 'Bakery orders, daily stock & counter sales' },
+          { id: 'small_manufacturer', name: 'Small Manufacturer / Workshop', description: 'Raw materials, finished goods & B2B bills' },
+          { id: 'distributor', name: 'Distributor', description: 'Multi-party supply bills, stock & collections' },
+          { id: 'wholesaler', name: 'Wholesaler', description: 'Bulk quantity billing, GST & credit tracking' },
+          { id: 'trading_business', name: 'Trading Business', description: 'Buy & sell goods with GST & party balances' },
+          { id: 'professional_firm', name: 'Professional Service Firm', description: 'Client retainers, quotes & formal reports' }
         ],
+        billingConfig: getPlatformBillingConfig(rawDb),
+        plans: Object.values(getPlanCatalog(rawDb)),
         gstRegimes: [
           { id: 'regular_gst', name: 'Regular GST Taxpayer', description: 'Full CGST/SGST/IGST invoicing, ITC tracking & GSTR-1 exports' },
           { id: 'composition', name: 'Composition Scheme', description: 'Simplified turnover billing without input tax credit claims' },
@@ -1439,6 +1453,14 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { success: true, logs });
     }
 
+    if (pathname === '/api/plans' && method === 'GET') {
+      return sendJson(res, 200, {
+        success: true,
+        billingConfig: getPlatformBillingConfig(rawDb),
+        plans: Object.values(getPlanCatalog(rawDb))
+      });
+    }
+
     if (pathname === '/api/platform/admins' && method === 'POST') {
       const b = await parseBody(req);
       try {
@@ -1451,6 +1473,31 @@ const server = http.createServer(async (req, res) => {
           req
         });
         return sendJson(res, 201, { success: true, admin });
+      } catch (err) {
+        return sendJson(res, 400, { success: false, error: err.message });
+      }
+    }
+
+    if (pathname === '/api/platform/billing-settings' && method === 'GET') {
+      return sendJson(res, 200, {
+        success: true,
+        billingConfig: getPlatformBillingConfig(rawDb),
+        plans: Object.values(getPlanCatalog(rawDb))
+      });
+    }
+
+    if (pathname === '/api/platform/billing-settings' && method === 'PUT') {
+      const b = await parseBody(req);
+      const updated = updatePlatformBillingConfig(rawDb, currentUser, b, req);
+      return sendJson(res, 200, { success: true, billingConfig: updated });
+    }
+
+    if (/^\/api\/platform\/plans\/[a-z0-9_-]+$/i.test(pathname) && method === 'PUT') {
+      const code = pathname.split('/')[4];
+      const b = await parseBody(req);
+      try {
+        const plan = updatePlanConfig(rawDb, currentUser, code, b, req);
+        return sendJson(res, 200, { success: true, plan });
       } catch (err) {
         return sendJson(res, 400, { success: false, error: err.message });
       }
@@ -1687,13 +1734,25 @@ const server = http.createServer(async (req, res) => {
       const debtorsTotal = khataSummary.total || 0;
       const dueSalesTotal = db.prepare("SELECT COALESCE(SUM(total_amount), 0) as s FROM sales WHERE payment_mode = 'Due' AND is_demo = 0").get().s;
 
+      // True daily cash/bank money received & money spent for simple business view
+      const todayAdjIn = db.prepare("SELECT COALESCE(SUM(amount), 0) as total FROM daybook_adjustments WHERE adjustment_date = ? AND type = 'CASH_IN'").get(today).total;
+      const todayAdjOut = db.prepare("SELECT COALESCE(SUM(amount), 0) as total FROM daybook_adjustments WHERE adjustment_date = ? AND type = 'CASH_OUT'").get(today).total;
+      const todayCustPay = db.prepare('SELECT COALESCE(SUM(amount), 0) as total FROM customer_payments WHERE payment_date = ?').get(today).total;
+      const todaySupPay = db.prepare('SELECT COALESCE(SUM(amount), 0) as total FROM supplier_payments WHERE payment_date = ?').get(today).total;
+      const todayCashSales = db.prepare("SELECT COALESCE(SUM(total_amount), 0) as total FROM sales WHERE invoice_date = ? AND payment_mode NOT IN ('Due', 'Khata')").get(today).total;
+      const todayCashPurchases = db.prepare("SELECT COALESCE(SUM(total_amount), 0) as total FROM purchases WHERE bill_date = ? AND payment_mode NOT IN ('Due', 'Khata')").get(today).total;
+      const subState = getEffectiveSubscriptionState(rawDb, currentUser.tenant_id);
+
       return sendJson(res, 200, {
         today: {
           date: today,
+          moneyReceived: Number(todayCashSales) + Number(todayCustPay) + Number(todayAdjIn),
+          moneySpent: Number(todayCashPurchases) + Number(todaySupPay) + Number(todayAdjOut),
           sales: todaySales,
           purchases: todayPurchases,
           paymentModes
         },
+        subscription: subState,
         monthly: {
           month: monthPrefix,
           revenue: monthSales.total,

@@ -267,6 +267,7 @@ async function initializeWorkspaceData() {
     return;
   }
   await refreshTenantContextUi();
+  setUiMode(localStorage.getItem('niti_ui_mode') || 'simple');
   setDaybookToday();
   if (typeof refreshGrowthQrPreview === 'function') {
     refreshGrowthQrPreview();
@@ -659,8 +660,8 @@ function toggleSidebar() {
   if (!sidebar) return;
 
   if (window.innerWidth < 1024) {
-    sidebar.classList.toggle('-translate-x-full');
-    if (backdrop) backdrop.classList.toggle('hidden');
+    const isNowClosed = sidebar.classList.toggle('-translate-x-full');
+    if (backdrop) backdrop.classList.toggle('hidden', isNowClosed);
   } else {
     sidebar.classList.toggle('w-64');
     sidebar.classList.toggle('w-20');
@@ -669,17 +670,17 @@ function toggleSidebar() {
   }
 }
 
-// Window resize listener to auto-clear mobile drawer states
+// Window resize listener to keep mobile drawer & backdrop synchronized
 window.addEventListener('resize', () => {
+  const backdrop = document.getElementById('sidebar-backdrop');
+  const sidebar = document.getElementById('app-sidebar');
+  if (!sidebar) return;
   if (window.innerWidth >= 1024) {
-    const backdrop = document.getElementById('sidebar-backdrop');
-    if (backdrop && !backdrop.classList.contains('hidden')) {
-      backdrop.classList.add('hidden');
-    }
-    const sidebar = document.getElementById('app-sidebar');
-    if (sidebar && sidebar.classList.contains('-translate-x-full')) {
-      sidebar.classList.remove('-translate-x-full');
-    }
+    backdrop?.classList.add('hidden');
+    sidebar.classList.remove('-translate-x-full');
+  } else {
+    backdrop?.classList.add('hidden');
+    sidebar.classList.add('-translate-x-full');
   }
 });
 
@@ -717,6 +718,7 @@ function switchTab(tabName) {
     const labelSpan = targetBtn.querySelector('.sidebar-label');
     if (labelSpan) breadcrumb.innerText = labelSpan.innerText;
   }
+  applyPlainEnglishLabels();
 
   // Close mobile drawer if open
   if (window.innerWidth < 1024) {
@@ -777,6 +779,32 @@ async function loadDashboardAnalytics() {
     const m = data.monthly;
     document.getElementById('dash-month-rev').innerText = `₹${Number(m.revenue).toFixed(2)}`;
     document.getElementById('dash-month-net-gst').innerText = `GST Payable: ₹${Number(m.netGstPayable).toFixed(2)}`;
+
+    // Populate Simple Grade-1 Dashboard Cards
+    const smIn = document.getElementById('simple-money-in-today');
+    const smOut = document.getElementById('simple-money-out-today');
+    const smSales = document.getElementById('simple-sales-month');
+    const smOwe = document.getElementById('simple-customers-owe');
+    const smPay = document.getElementById('simple-bills-to-pay');
+    if (smIn) smIn.innerText = `₹${Number(data.today?.moneyReceived ?? ts.total ?? 0).toFixed(2)}`;
+    if (smOut) smOut.innerText = `₹${Number(data.today?.moneySpent ?? data.today?.purchases?.total ?? 0).toFixed(2)}`;
+    if (smSales) smSales.innerText = `₹${Number(m.revenue || 0).toFixed(2)}`;
+    if (smOwe) smOwe.innerText = `₹${Number(data.khata?.total || 0).toFixed(2)}`;
+    if (smPay) smPay.innerText = `₹${Number(Math.max(0, data.supplierOutstanding?.total || 0)).toFixed(2)}`;
+
+    const subTxt = document.getElementById('simple-sub-banner-text');
+    if (subTxt && data.subscription) {
+      const s = data.subscription;
+      if (Number(s.is_lifetime_free) === 1 && s.effective_status === 'lifetime_free') {
+        subTxt.innerText = 'Free Forever (Platform Owner Plan)';
+      } else if (s.effective_status === 'trial') {
+        subTxt.innerText = `Free Trial: ${s.trial_days_remaining} day(s) left`;
+      } else if (s.renewal_reminder?.dueSoon) {
+        subTxt.innerText = s.renewal_reminder.message;
+      } else {
+        subTxt.innerText = `Plan Active: ${String(s.plan_code || 'growth').toUpperCase()}`;
+      }
+    }
     document.getElementById('dash-output-gst').innerText = `₹${Number(m.outputGst).toFixed(2)}`;
     document.getElementById('dash-input-gst').innerText = `₹${Number(m.inputGstITC).toFixed(2)}`;
     document.getElementById('dash-net-gst').innerText = `₹${Number(m.netGstPayable).toFixed(2)}`;
@@ -1092,6 +1120,7 @@ async function loadServices() {
     const res = await fetch('/api/services?format=full');
     const data = await res.json();
     servicesList = Array.isArray(data) ? data : (data.items || []);
+    window._cachedServices = servicesList;
 
     const sel = document.getElementById('sel-service');
     const taskSel = document.getElementById('task-service-name');
@@ -5580,6 +5609,7 @@ async function loadCustomersDatalist() {
   try {
     const res = await fetch('/api/customers');
     const customers = await res.json();
+    window._cachedCustomers = Array.isArray(customers) ? customers : [];
     const datalist = document.getElementById('customers-datalist');
     if (datalist && customers) {
       datalist.innerHTML = customers.map(c => `<option value="${c.name}">`).join('');
@@ -10081,4 +10111,328 @@ async function changePlanUi(planCode) {
       showToast(data.error || 'Plan change rejected', 'error');
     }
   } catch (_) {}
+}
+
+// ==============================================================
+// SIMPLE GRADE-1-FRIENDLY BUSINESS MODE & GUIDED WIZARDS
+// ==============================================================
+let currentUiMode = localStorage.getItem('niti_ui_mode') || 'simple';
+
+function applyPlainEnglishLabels() {
+  const isSimple = currentUiMode === 'simple';
+  document.querySelectorAll('[data-simple-text][data-adv-text]').forEach(el => {
+    el.innerHTML = isSimple ? el.getAttribute('data-simple-text') : el.getAttribute('data-adv-text');
+  });
+}
+
+function setUiMode(mode) {
+  currentUiMode = mode === 'advanced' ? 'advanced' : 'simple';
+  localStorage.setItem('niti_ui_mode', currentUiMode);
+  const isSimple = currentUiMode === 'simple';
+
+  document.getElementById('simple-home-dashboard')?.classList.toggle('hidden', !isSimple);
+  document.getElementById('advanced-home-dashboard')?.classList.toggle('hidden', isSimple);
+  document.querySelectorAll('[data-advanced-only="true"]').forEach(el => {
+    el.classList.toggle('hidden', isSimple);
+  });
+
+  const lbl = document.getElementById('ui-mode-label');
+  const ico = document.getElementById('ui-mode-icon');
+  if (lbl) lbl.innerText = isSimple ? 'Simple Mode' : 'Advanced Accounting';
+  if (ico) ico.className = isSimple ? 'ph-bold ph-sparkle text-sm' : 'ph-bold ph-chart-line-up text-sm';
+
+  applyPlainEnglishLabels();
+  const stockBtn = document.getElementById('btn-simple-my-stock');
+  const gstBtn = document.getElementById('btn-simple-my-gst');
+  if (stockBtn && currentTenantContext?.modules?.inventory_stock === false) stockBtn.classList.add('opacity-50');
+  if (gstBtn && currentTenantContext?.modules?.gst_compliance === false) gstBtn.classList.add('opacity-50');
+}
+
+function toggleUiMode() {
+  setUiMode(currentUiMode === 'simple' ? 'advanced' : 'simple');
+}
+
+function openSimpleStockView() {
+  switchTab('items');
+}
+
+function openSimpleReports() {
+  switchTab('daybook');
+  if (typeof showDaybookSubview === 'function') {
+    showDaybookSubview(currentUiMode === 'simple' ? 'register' : 'statements');
+  }
+}
+
+function openSimpleGst() {
+  switchTab('daybook');
+  if (typeof showDaybookSubview === 'function') showDaybookSubview('gst');
+}
+
+function openSimpleCustomerAction() {
+  switchTab('khata');
+}
+
+function openSimpleHelpModal() {
+  document.getElementById('simple-help-modal')?.classList.remove('hidden');
+}
+
+const simpleWizState = {
+  type: 'sale',
+  step: 1,
+  maxSteps: 5,
+  data: {}
+};
+
+async function openSimpleWizard(type) {
+  simpleWizState.type = type;
+  simpleWizState.step = 1;
+  simpleWizState.data = {
+    customer_name: 'Walk in Customer',
+    item_name: '',
+    quantity: 1,
+    rate: '',
+    gst_rate: currentTenantContext?.tenant?.tax_regime === 'unregistered' ? 0 : 18,
+    payment_mode: 'Cash',
+    expense_title: '',
+    amount: '',
+    phone: '',
+    address: ''
+  };
+  if (type === 'sale') simpleWizState.maxSteps = 5;
+  else if (type === 'expense') simpleWizState.maxSteps = 4;
+  else if (type === 'customer') simpleWizState.maxSteps = 4;
+  else simpleWizState.maxSteps = 3;
+
+  document.getElementById('simple-wiz-error')?.classList.add('hidden');
+  document.getElementById('simple-wizard-modal')?.classList.remove('hidden');
+  renderSimpleWizardStep();
+}
+
+function closeSimpleWizard() {
+  document.getElementById('simple-wizard-modal')?.classList.add('hidden');
+}
+
+function captureSimpleWizardInputs() {
+  const getVal = id => document.getElementById(id)?.value;
+  if (getVal('wiz-cust-name') !== undefined) simpleWizState.data.customer_name = getVal('wiz-cust-name');
+  if (getVal('wiz-item-name') !== undefined) simpleWizState.data.item_name = getVal('wiz-item-name');
+  if (getVal('wiz-qty') !== undefined) simpleWizState.data.quantity = Math.max(1, parseFloat(getVal('wiz-qty')) || 1);
+  if (getVal('wiz-rate') !== undefined) simpleWizState.data.rate = parseFloat(getVal('wiz-rate')) || '';
+  if (getVal('wiz-pay-mode') !== undefined) simpleWizState.data.payment_mode = getVal('wiz-pay-mode');
+  if (getVal('wiz-gst-rate') !== undefined) simpleWizState.data.gst_rate = parseFloat(getVal('wiz-gst-rate')) || 0;
+  if (getVal('wiz-exp-title') !== undefined) simpleWizState.data.expense_title = getVal('wiz-exp-title');
+  if (getVal('wiz-amount') !== undefined) simpleWizState.data.amount = parseFloat(getVal('wiz-amount')) || '';
+  if (getVal('wiz-phone') !== undefined) simpleWizState.data.phone = getVal('wiz-phone');
+  if (getVal('wiz-address') !== undefined) simpleWizState.data.address = getVal('wiz-address');
+}
+
+function renderSimpleWizardStep() {
+  const { type, step, maxSteps, data } = simpleWizState;
+  const titles = { sale: 'New Sale', expense: 'Add Money Spent', customer: 'Add New Customer', money_in: 'Add Money Received' };
+  document.getElementById('simple-wiz-title').innerText = titles[type] || 'Business Task';
+  document.getElementById('simple-wiz-step-text').innerText = `Step ${step} of ${maxSteps}`;
+
+  document.getElementById('btn-wiz-back')?.classList.toggle('hidden', step <= 1);
+  document.getElementById('btn-wiz-next')?.classList.toggle('hidden', step >= maxSteps);
+  document.getElementById('btn-wiz-save')?.classList.toggle('hidden', step < maxSteps);
+
+  const body = document.getElementById('simple-wiz-body');
+  if (!body) return;
+
+  if (type === 'sale') {
+    if (step === 1) {
+      const custs = (window._cachedCustomers || []).map(c => `<option value="${escapeHtml(c.name)}" ${data.customer_name === c.name ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 1: Choose a customer</label>
+        <p class="text-xs text-slate-500">Pick who is buying from you, or leave "Walk in Customer".</p>
+        <input id="wiz-cust-name" list="wiz-cust-list" value="${escapeHtml(data.customer_name)}" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">
+        <datalist id="wiz-cust-list"><option value="Walk in Customer">${custs}</datalist>`;
+    } else if (step === 2) {
+      const svcs = (window._cachedServices || []).map(s => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)} (₹${s.default_gross_price})</option>`).join('');
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 2: Add the product or service</label>
+        <p class="text-xs text-slate-500">Type or pick what you are selling and how many.</p>
+        <input id="wiz-item-name" list="wiz-svc-list" value="${escapeHtml(data.item_name)}" placeholder="e.g., Consultation or Store Item" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">
+        <datalist id="wiz-svc-list">${svcs}</datalist>
+        <label class="block text-xs font-bold mt-2">Quantity (How many?)</label>
+        <input id="wiz-qty" type="number" min="1" value="${data.quantity || 1}" class="w-32 px-4 py-2.5 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">`;
+    } else if (step === 3) {
+      const matched = (window._cachedServices || []).find(s => s.name === data.item_name);
+      const val = data.rate !== '' ? data.rate : (matched ? matched.default_gross_price : '');
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 3: Enter the amount (₹ per item)</label>
+        <p class="text-xs text-slate-500">Enter the price and how the customer paid.</p>
+        <input id="wiz-rate" type="number" min="0" step="0.01" value="${val}" placeholder="Amount in ₹" class="w-full px-4 py-3 text-lg rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-extrabold">
+        <label class="block text-xs font-bold mt-3">How did the customer pay?</label>
+        <select id="wiz-pay-mode" class="w-full px-4 py-3 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">
+          <option value="Cash" ${data.payment_mode === 'Cash' ? 'selected' : ''}>Cash</option>
+          <option value="UPI" ${data.payment_mode === 'UPI' ? 'selected' : ''}>UPI / GPay / PhonePe</option>
+          <option value="Bank" ${data.payment_mode === 'Bank' ? 'selected' : ''}>Bank Transfer / Card</option>
+          <option value="Due" ${data.payment_mode === 'Due' ? 'selected' : ''}>Customer Will Pay Later</option>
+        </select>`;
+    } else if (step === 4) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 4: Check the tax (GST)</label>
+        <p class="text-xs text-slate-500">Choose 0% if your business does not charge GST.</p>
+        <select id="wiz-gst-rate" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">
+          <option value="0" ${Number(data.gst_rate) === 0 ? 'selected' : ''}>0% — No Tax</option>
+          <option value="5" ${Number(data.gst_rate) === 5 ? 'selected' : ''}>5% GST</option>
+          <option value="12" ${Number(data.gst_rate) === 12 ? 'selected' : ''}>12% GST</option>
+          <option value="18" ${Number(data.gst_rate) === 18 ? 'selected' : ''}>18% GST</option>
+          <option value="28" ${Number(data.gst_rate) === 28 ? 'selected' : ''}>28% GST</option>
+        </select>`;
+    } else {
+      const total = (Number(data.quantity || 1) * Number(data.rate || 0)).toFixed(2);
+      body.innerHTML = `<div class="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+        <div class="text-base font-extrabold text-emerald-800 dark:text-emerald-300">Step 5: Confirm &amp; Save Bill</div>
+        <div class="text-sm"><strong>Customer:</strong> ${escapeHtml(data.customer_name)}</div>
+        <div class="text-sm"><strong>Item / Service:</strong> ${escapeHtml(data.item_name)} × ${data.quantity}</div>
+        <div class="text-sm"><strong>Payment:</strong> ${escapeHtml(data.payment_mode)}</div>
+        <div class="text-sm"><strong>Tax Rate:</strong> ${data.gst_rate}%</div>
+        <div class="text-xl font-black pt-2">Total Bill: ₹${total}</div>
+      </div>`;
+    }
+  } else if (type === 'expense') {
+    if (step === 1) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 1: What did you buy or pay for?</label>
+        <p class="text-xs text-slate-500">Pick a quick option or type your own reason.</p>
+        <div class="flex flex-wrap gap-2">${['Shop Rent', 'Electricity Bill', 'Supplies', 'Transport', 'Staff Pay', 'Tea & Snacks'].map(x => `<button type="button" onclick="document.getElementById('wiz-exp-title').value='${x}'" class="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold">${x}</button>`).join('')}</div>
+        <input id="wiz-exp-title" value="${escapeHtml(data.expense_title)}" placeholder="e.g., Shop Rent" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">`;
+    } else if (step === 2) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 2: How much did you pay?</label>
+        <input id="wiz-amount" type="number" min="1" step="0.01" value="${data.amount}" placeholder="Enter ₹ amount" class="w-full px-4 py-3 text-xl rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-extrabold">`;
+    } else if (step === 3) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 3: Choose payment method</label>
+        <select id="wiz-pay-mode" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">
+          <option value="Cash" ${data.payment_mode === 'Cash' ? 'selected' : ''}>Cash</option>
+          <option value="UPI" ${data.payment_mode === 'UPI' ? 'selected' : ''}>UPI / Online</option>
+          <option value="Bank" ${data.payment_mode === 'Bank' ? 'selected' : ''}>Bank Account</option>
+        </select>`;
+    } else {
+      body.innerHTML = `<div class="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-2">
+        <div class="text-base font-extrabold text-rose-800 dark:text-rose-300">Step 4: Confirm &amp; Save Expense</div>
+        <div><strong>Paid For:</strong> ${escapeHtml(data.expense_title)}</div>
+        <div><strong>Paid By:</strong> ${escapeHtml(data.payment_mode)}</div>
+        <div class="text-xl font-black pt-1">Amount Spent: ₹${Number(data.amount || 0).toFixed(2)}</div>
+      </div>`;
+    }
+  } else if (type === 'customer') {
+    if (step === 1) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 1: Customer name</label>
+        <p class="text-xs text-slate-500">Write your customer's full name.</p>
+        <input id="wiz-cust-name" value="${escapeHtml(data.customer_name === 'Walk in Customer' ? '' : data.customer_name)}" placeholder="e.g., Ramesh Kumar" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">`;
+    } else if (step === 2) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 2: Phone number (Optional)</label>
+        <input id="wiz-phone" type="tel" value="${escapeHtml(data.phone)}" placeholder="10-digit mobile number" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">`;
+    } else if (step === 3) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 3: Address (Optional)</label>
+        <input id="wiz-address" value="${escapeHtml(data.address)}" placeholder="Shop/house area or city" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">`;
+    } else {
+      body.innerHTML = `<div class="p-4 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-2">
+        <div class="text-base font-extrabold text-sky-800 dark:text-sky-300">Step 4: Confirm &amp; Save Customer</div>
+        <div><strong>Name:</strong> ${escapeHtml(data.customer_name)}</div>
+        <div><strong>Phone:</strong> ${escapeHtml(data.phone || 'Not entered')}</div>
+        <div><strong>Address:</strong> ${escapeHtml(data.address || 'Not entered')}</div>
+      </div>`;
+    }
+  } else {
+    // money_in
+    if (step === 1) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 1: What did you receive money for?</label>
+        <input id="wiz-exp-title" value="${escapeHtml(data.expense_title)}" placeholder="e.g., Customer Payment or Cash Deposit" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">`;
+    } else if (step === 2) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 2: How much did you receive?</label>
+        <input id="wiz-amount" type="number" min="1" step="0.01" value="${data.amount}" placeholder="Enter ₹ amount" class="w-full px-4 py-3 text-xl rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-extrabold">`;
+    } else {
+      body.innerHTML = `<div class="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+        <div class="text-base font-extrabold text-emerald-800 dark:text-emerald-300">Step 3: Confirm &amp; Save Money Received</div>
+        <div><strong>Reason:</strong> ${escapeHtml(data.expense_title || 'Money Received')}</div>
+        <div class="text-xl font-black pt-1">Amount Received: ₹${Number(data.amount || 0).toFixed(2)}</div>
+      </div>`;
+    }
+  }
+}
+
+function simpleWizardPrev() {
+  captureSimpleWizardInputs();
+  if (simpleWizState.step > 1) {
+    simpleWizState.step--;
+    renderSimpleWizardStep();
+  }
+}
+
+function simpleWizardNext() {
+  captureSimpleWizardInputs();
+  const errEl = document.getElementById('simple-wiz-error');
+  errEl?.classList.add('hidden');
+  const { type, step, data } = simpleWizState;
+  if (type === 'sale' && step === 2 && !String(data.item_name || '').trim()) {
+    errEl.innerText = 'Please enter or select a product or service.'; errEl.classList.remove('hidden'); return;
+  }
+  if (type === 'sale' && step === 3 && !(Number(data.rate) > 0)) {
+    errEl.innerText = 'Please enter a valid price greater than 0.'; errEl.classList.remove('hidden'); return;
+  }
+  if ((type === 'expense' || type === 'money_in') && step === 1 && !String(data.expense_title || '').trim()) {
+    errEl.innerText = 'Please write what this money was for.'; errEl.classList.remove('hidden'); return;
+  }
+  if ((type === 'expense' || type === 'money_in') && step === 2 && !(Number(data.amount) > 0)) {
+    errEl.innerText = 'Please enter a valid amount greater than 0.'; errEl.classList.remove('hidden'); return;
+  }
+  if (type === 'customer' && step === 1 && !String(data.customer_name || '').trim()) {
+    errEl.innerText = 'Please write the customer name.'; errEl.classList.remove('hidden'); return;
+  }
+  if (simpleWizState.step < simpleWizState.maxSteps) {
+    simpleWizState.step++;
+    renderSimpleWizardStep();
+  }
+}
+
+async function submitSimpleWizard() {
+  captureSimpleWizardInputs();
+  const errEl = document.getElementById('simple-wiz-error');
+  errEl?.classList.add('hidden');
+  const { type, data } = simpleWizState;
+  try {
+    let res, json;
+    if (type === 'sale') {
+      res = await fetch('/api/sales', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer_name: data.customer_name || 'Walk in Customer',
+          payment_mode: data.payment_mode || 'Cash',
+          pricing_type: 'inclusive',
+          items: [{ service_name: data.item_name, quantity: Number(data.quantity || 1), gross_rate: Number(data.rate || 0), gst_rate: Number(data.gst_rate || 0) }]
+        })
+      });
+      json = await res.json();
+    } else if (type === 'expense' || type === 'money_in') {
+      res = await fetch('/api/daybook/adjustments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adjustment_date: getLocalDateString(),
+          type: type === 'expense' ? 'CASH_OUT' : 'CASH_IN',
+          category: data.expense_title || (type === 'expense' ? 'Expense' : 'Income'),
+          amount: Number(data.amount || 0),
+          notes: `Via Simple Mode (${data.payment_mode || 'Cash'})`
+        })
+      });
+      json = await res.json();
+    } else if (type === 'customer') {
+      res = await fetch('/api/customers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: data.customer_name, phone: data.phone || '', address: data.address || '' })
+      });
+      json = await res.json();
+    }
+    if (!res.ok || !json.success) {
+      if (errEl) { errEl.innerText = json?.error || 'Could not save entry'; errEl.classList.remove('hidden'); }
+      return;
+    }
+    closeSimpleWizard();
+    if (typeof showToast === 'function') showToast('Saved cleanly!', 'success');
+    await loadDashboardAnalytics();
+    if (type === 'sale') await loadSalesList();
+    if (type === 'customer') await loadCustomersDatalist();
+  } catch (err) {
+    if (errEl) { errEl.innerText = err.message; errEl.classList.remove('hidden'); }
+  }
 }
