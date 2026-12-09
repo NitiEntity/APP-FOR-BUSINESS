@@ -10,7 +10,19 @@ db.exec('PRAGMA foreign_keys = ON;');
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA busy_timeout = 5000;');
 
+function ensureSchemaMigrations(targetDb) {
+  targetDb.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      version TEXT UNIQUE NOT NULL,
+      description TEXT DEFAULT '',
+      applied_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+}
+
 function initDatabase() {
+  ensureSchemaMigrations(db);
   // Multi-tenant short-circuit: once migrated, keep control tables intact without recreating legacy single-tenant unique indexes
   try {
     const hasTenants = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='tenants'").get();
@@ -1589,5 +1601,6 @@ initDatabase();
 module.exports = {
   db,
   initDatabase,
+  ensureSchemaMigrations,
   DB_PATH
 };

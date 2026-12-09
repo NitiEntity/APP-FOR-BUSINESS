@@ -72,6 +72,12 @@ function ensureBillingAndSecuritySchema(rawDb) {
   if (!subCols.includes('payment_mode')) {
     rawDb.exec("ALTER TABLE tenant_subscriptions ADD COLUMN payment_mode TEXT NOT NULL DEFAULT 'sandbox'");
   }
+  if (!subCols.includes('is_lifetime_free')) {
+    rawDb.exec('ALTER TABLE tenant_subscriptions ADD COLUMN is_lifetime_free INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!subCols.includes('entitlement_source')) {
+    rawDb.exec("ALTER TABLE tenant_subscriptions ADD COLUMN entitlement_source TEXT NOT NULL DEFAULT 'standard'");
+  }
 
   rawDb.exec(`
     CREATE TABLE IF NOT EXISTS subscription_invoices (
@@ -140,6 +146,18 @@ function getEffectiveSubscriptionState(rawDb, tenantId) {
 
   const nowIso = new Date().toISOString();
   let effectiveStatus = sub.status || 'active';
+
+  // Owner lifetime-free entitlement never expires and is exempt from recurring billing blocks
+  if (Number(sub.is_lifetime_free || 0) === 1 && effectiveStatus === 'lifetime_free') {
+    return {
+      ...sub,
+      is_lifetime_free: 1,
+      effective_status: 'lifetime_free',
+      trial_days_remaining: 0,
+      is_write_blocked: false,
+      live_payments_enabled: isLivePaymentsEnabled()
+    };
+  }
 
   if (effectiveStatus === 'trial' && sub.trial_ends_at && sub.trial_ends_at <= nowIso) {
     rawDb.prepare("UPDATE tenant_subscriptions SET status = 'expired' WHERE tenant_id = ?").run(tenantId);
@@ -225,6 +243,10 @@ function createBillingCheckout(rawDb, tenantId, { plan_code = 'growth', billing_
 
   const tenant = rawDb.prepare('SELECT id, business_name, gstin, state_name FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) throw new Error('Tenant not found');
+  const existingSub = rawDb.prepare('SELECT status, is_lifetime_free FROM tenant_subscriptions WHERE tenant_id = ?').get(tenantId);
+  if (existingSub && Number(existingSub.is_lifetime_free || 0) === 1 && existingSub.status === 'lifetime_free') {
+    throw new Error('Lifetime Free Owner workspace requires no billing checkout.');
+  }
 
   const posState = String(state_name || tenant.state_name || 'Assam').trim();
   const custGstin = String(customer_gstin || tenant.gstin || '').trim().toUpperCase();
@@ -366,6 +388,11 @@ function changeTenantSubscriptionPlan(rawDb, tenantId, { plan_code, billing_cycl
   const plan = SAAS_PLAN_CATALOG[plan_code];
   if (!plan) throw new Error('Invalid subscription plan code');
 
+  const currentSub = rawDb.prepare('SELECT status, is_lifetime_free FROM tenant_subscriptions WHERE tenant_id = ?').get(tenantId);
+  if (currentSub && Number(currentSub.is_lifetime_free || 0) === 1 && currentSub.status === 'lifetime_free') {
+    throw new Error('Lifetime Free Owner workspace cannot be downgraded or billed through self-serve plans.');
+  }
+
   const activeUsers = rawDb.prepare("SELECT COUNT(*) as c FROM users WHERE tenant_id = ? AND is_active = 1 AND platform_role = 'none'").get(tenantId).c;
   const activeBranches = rawDb.prepare('SELECT COUNT(*) as c FROM tenant_branches WHERE tenant_id = ? AND is_active = 1').get(tenantId).c;
 
@@ -397,6 +424,10 @@ function changeTenantSubscriptionPlan(rawDb, tenantId, { plan_code, billing_cycl
 
 function cancelTenantSubscription(rawDb, tenantId, { reason = '', actorUser = null, req = null } = {}) {
   ensureBillingAndSecuritySchema(rawDb);
+  const currentSub = rawDb.prepare('SELECT status, is_lifetime_free FROM tenant_subscriptions WHERE tenant_id = ?').get(tenantId);
+  if (currentSub && Number(currentSub.is_lifetime_free || 0) === 1 && currentSub.status === 'lifetime_free') {
+    throw new Error('Lifetime Free Owner workspace has permanent access and cannot be cancelled via billing.');
+  }
   rawDb.prepare(`
     UPDATE tenant_subscriptions
     SET status = 'cancelled', auto_renew = 0, cancelled_at = CURRENT_TIMESTAMP, cancellation_reason = ?
@@ -417,6 +448,7 @@ function cancelTenantSubscription(rawDb, tenantId, { reason = '', actorUser = nu
 function getTenantBillingSummary(rawDb, tenantId) {
   const subscription = getEffectiveSubscriptionState(rawDb, tenantId);
   const invoices = rawDb.prepare('SELECT * FROM subscription_invoices WHERE tenant_id = ? ORDER BY id DESC LIMIT 30').all(tenantId);
+
   const activeUsers = rawDb.prepare("SELECT COUNT(*) as c FROM users WHERE tenant_id = ? AND is_active = 1 AND platform_role = 'none'").get(tenantId).c;
   const activeBranches = rawDb.prepare('SELECT COUNT(*) as c FROM tenant_branches WHERE tenant_id = ? AND is_active = 1').get(tenantId).c;
 

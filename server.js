@@ -178,7 +178,10 @@ const {
   verifySupportGrantToken,
   buildTenantWorkspaceExport,
   requestTenantDeletion,
-  createPlatformAdminUser
+  createPlatformAdminUser,
+  grantOwnerLifetimeEntitlement,
+  needsOwnerBootstrap,
+  bootstrapFirstOwner
 } = require('./platformControl');
 
 const { calculateGst, round2, formatIndianCurrency } = require('./gstEngine');
@@ -250,6 +253,27 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // Initialize Auth & Security Defaults
 ensureDefaultAdmin(rawDb);
+
+// Single-use First-Owner Bootstrap Setup Token (created ONLY when zero platform_admin users exist)
+const OWNER_BOOTSTRAP_TOKEN_FILE = path.join(path.dirname(DB_PATH), '.owner_bootstrap_token');
+let ownerBootstrapState = null;
+
+function refreshOwnerBootstrapToken() {
+  try {
+    if (!needsOwnerBootstrap(rawDb)) {
+      ownerBootstrapState = null;
+      if (fs.existsSync(OWNER_BOOTSTRAP_TOKEN_FILE)) fs.unlinkSync(OWNER_BOOTSTRAP_TOKEN_FILE);
+      return;
+    }
+    const token = process.env.OWNER_BOOTSTRAP_TOKEN
+      ? String(process.env.OWNER_BOOTSTRAP_TOKEN).trim()
+      : crypto.randomBytes(24).toString('hex');
+    const expiresAt = Date.now() + 60 * 60 * 1000;
+    ownerBootstrapState = { token, expiresAt };
+    fs.writeFileSync(OWNER_BOOTSTRAP_TOKEN_FILE, JSON.stringify(ownerBootstrapState, null, 2), { mode: 0o600 });
+  } catch (_) {}
+}
+refreshOwnerBootstrapToken();
 
 // Timezone-safe local date string helper (Indian Standard Time YYYY-MM-DD)
 function getLocalDateString(d = new Date()) {
@@ -506,6 +530,7 @@ function isPublicApiRoute(pathname, method) {
   if (pathname === '/api/auth/logout' && method === 'POST') return true;
   if (pathname === '/api/auth/me' && method === 'GET') return true;
   if (pathname === '/api/auth/onboarding-options' && method === 'GET') return true;
+  if (pathname === '/api/auth/bootstrap-owner' && method === 'POST') return true;
   if (pathname === '/api/auth/bootstrap-register' && method === 'POST') return true;
   if (pathname === '/api/auth/forgot-password' && method === 'POST') return true;
   if (pathname === '/api/auth/reset-password' && method === 'POST') return true;
@@ -650,15 +675,9 @@ function streamLocalBackupArchive(rawFilename, res) {
 
 function isFullBackupAuthorized(database, user) {
   if (!user) return false;
-  if (user.platform_role === 'platform_admin') return true;
-  if (!hasPermission(user, 'admin')) return false;
-  // In multi-tenant deployments (>1 active business), whole-DB SQLite backup/download is strictly Tier-1 Platform Admin only
-  try {
-    const activeCount = database.prepare("SELECT COUNT(*) as c FROM tenants WHERE status != 'template'").get()?.c || 0;
-    return activeCount <= 1;
-  } catch (_) {
-    return false;
-  }
+  // Whole-host SQLite DB backup, restore & download belong strictly to Tier-1 Platform Administrator;
+  // regular tenants export only their own isolated data via /api/tenant/export-workspace.
+  return user.platform_role === 'platform_admin';
 }
 
 const server = http.createServer(async (req, res) => {
@@ -715,8 +734,8 @@ const server = http.createServer(async (req, res) => {
 
   // Rate Limiting on sensitive webhook & auth endpoints
   const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1').split(',')[0].trim();
-  if ((pathname === '/api/facebook/webhook' || pathname === '/api/whatsapp/webhook' || pathname === '/api/billing/webhook' || pathname === '/api/auth/login' || pathname === '/api/auth/forgot-password' || pathname === '/api/auth/reset-password' || pathname === '/api/auth/bootstrap-register' || pathname === '/api/tenants/register' || pathname === '/api/leads/google-forms' || pathname === '/api/leads/website') && method === 'POST') {
-    const rateCategory = (pathname === '/api/auth/login' || pathname === '/api/auth/forgot-password' || pathname === '/api/auth/reset-password' || pathname === '/api/auth/bootstrap-register' || pathname === '/api/tenants/register')
+  if ((pathname === '/api/facebook/webhook' || pathname === '/api/whatsapp/webhook' || pathname === '/api/billing/webhook' || pathname === '/api/auth/login' || pathname === '/api/auth/forgot-password' || pathname === '/api/auth/reset-password' || pathname === '/api/auth/bootstrap-owner' || pathname === '/api/auth/bootstrap-register' || pathname === '/api/tenants/register' || pathname === '/api/leads/google-forms' || pathname === '/api/leads/website') && method === 'POST') {
+    const rateCategory = (pathname === '/api/auth/login' || pathname === '/api/auth/forgot-password' || pathname === '/api/auth/reset-password' || pathname === '/api/auth/bootstrap-owner' || pathname === '/api/auth/bootstrap-register' || pathname === '/api/tenants/register')
       ? 'auth'
       : ((pathname === '/api/leads/google-forms' || pathname === '/api/leads/website') ? 'inbound_lead' : 'webhook');
     const maxHits = rateCategory === 'inbound_lead' ? 20 : 60;
@@ -736,6 +755,7 @@ const server = http.createServer(async (req, res) => {
         success: false,
         code: 'AUTH_REQUIRED',
         needsBootstrap: needsBootstrap(rawDb),
+        needsOwnerBootstrap: needsOwnerBootstrap(rawDb),
         error: 'Authentication required. Please sign in.'
       });
     }
@@ -855,6 +875,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         success: true,
         needsBootstrap: needsBootstrap(rawDb),
+        needsOwnerBootstrap: needsOwnerBootstrap(rawDb),
         industries: [
           { id: 'retail_shop', name: 'Retail Shop / Storefront', description: 'Inventory items, barcode/SKU stock tracking & fast POS billing' },
           { id: 'service_provider', name: 'Service Provider / Digital Center', description: 'Online portal services, documentation, statutory renewals & CRM' },
@@ -876,6 +897,57 @@ const server = http.createServer(async (req, res) => {
         accountingSoftwares: SUPPORTED_ACCOUNTING_SOFTWARES,
         moduleCatalog: MODULE_CATALOG
       });
+    }
+
+    if (pathname === '/api/auth/bootstrap-owner' && method === 'POST') {
+      if (!needsOwnerBootstrap(rawDb)) {
+        return sendJson(res, 403, { success: false, code: 'OWNER_ALREADY_INITIALIZED', error: 'Platform Owner is already initialized.' });
+      }
+      const b = await parseBody(req);
+      let activeState = ownerBootstrapState;
+      if (!activeState && fs.existsSync(OWNER_BOOTSTRAP_TOKEN_FILE)) {
+        try { activeState = JSON.parse(fs.readFileSync(OWNER_BOOTSTRAP_TOKEN_FILE, 'utf8')); } catch (_) {}
+      }
+      const providedToken = String(b.setup_token || req.headers['x-owner-bootstrap-token'] || '').trim();
+      const expectedToken = String(activeState?.token || '');
+      const notExpired = activeState?.expiresAt && Number(activeState.expiresAt) > Date.now();
+      const aBuf = Buffer.from(providedToken, 'utf8');
+      const bBuf = Buffer.from(expectedToken, 'utf8');
+      if (!notExpired || !expectedToken || aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
+        return sendJson(res, 401, { success: false, code: 'INVALID_BOOTSTRAP_TOKEN', error: 'Invalid or expired one-time owner bootstrap setup token.' });
+      }
+      try {
+        const result = bootstrapFirstOwner(rawDb, b, req);
+        ownerBootstrapState = null;
+        try { if (fs.existsSync(OWNER_BOOTSTRAP_TOKEN_FILE)) fs.unlinkSync(OWNER_BOOTSTRAP_TOKEN_FILE); } catch (_) {}
+        const admin = result.platformAdmin;
+        const session = createSession(rawDb, admin.id, 7, admin.tenant_id, null);
+        setSessionCookie(res, session.token, session.maxAgeSeconds, req);
+        resetLoginAttempts(rawDb, admin.id);
+        return sendJson(res, 201, {
+          success: true,
+          token: session.token,
+          user: {
+            id: admin.id,
+            tenant_id: admin.tenant_id,
+            platform_role: admin.platform_role,
+            username: admin.username,
+            full_name: admin.full_name,
+            role: admin.role,
+            email: admin.email
+          },
+          ownerWorkspace: result.ownerWorkspace ? {
+            tenant_id: result.ownerWorkspace.tenant.id,
+            slug: result.ownerWorkspace.tenant.slug,
+            business_name: result.ownerWorkspace.tenant.business_name,
+            business_username: result.ownerWorkspace.businessUser.username,
+            subscription_status: result.ownerWorkspace.subscription.status,
+            is_lifetime_free: Boolean(result.ownerWorkspace.subscription.is_lifetime_free)
+          } : null
+        });
+      } catch (bootErr) {
+        return sendJson(res, 400, { success: false, error: bootErr.message });
+      }
     }
 
     if ((pathname === '/api/tenants/register' || pathname === '/api/auth/bootstrap-register') && method === 'POST') {
@@ -974,6 +1046,7 @@ const server = http.createServer(async (req, res) => {
         authenticated: Boolean(currentUser),
         isPlatformAdmin,
         needsBootstrap: needsBootstrap(rawDb),
+        needsOwnerBootstrap: needsOwnerBootstrap(rawDb),
         onboardingCompleted: isPlatformAdmin ? true : Boolean(tenantCtx?.tenant?.onboarding_completed),
         user: currentUser,
         tenantContext: tenantCtx

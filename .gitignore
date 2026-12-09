@@ -20,7 +20,9 @@ connector_config.json
 *.bak
 *_bak
 backups/
+archives/
 storage/
+.owner_bootstrap_token
 cloud_gateway_service/data/
 cloud_gateway_service/test_data/
 

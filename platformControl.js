@@ -294,22 +294,38 @@ function updateTenantSubscription(rawDb, actorUser, tenantId, payload, req = nul
   };
 
   const planCode = preset ? preset.plan_code : String(payload.plan_code || currentSub.plan_code || 'growth').trim();
-  const billingCycle = ['monthly', 'annual'].includes(payload.billing_cycle) ? payload.billing_cycle : (currentSub.billing_cycle || 'monthly');
-  const seatLimit = payload.seat_limit !== undefined ? Math.max(1, Math.min(500, parseInt(payload.seat_limit, 10) || 1)) : (preset ? preset.seat_limit : currentSub.seat_limit);
-  const branchLimit = payload.branch_limit !== undefined ? Math.max(1, Math.min(200, parseInt(payload.branch_limit, 10) || 1)) : (preset ? preset.branch_limit : currentSub.branch_limit);
-  const subStatus = ['trial', 'active', 'past_due', 'suspended', 'cancelled'].includes(payload.status) ? payload.status : (currentSub.status || 'active');
+  const billingCycle = ['monthly', 'annual', 'lifetime'].includes(payload.billing_cycle) ? payload.billing_cycle : (currentSub.billing_cycle || 'monthly');
+  const seatLimit = payload.seat_limit !== undefined ? Math.max(1, Math.min(9999, parseInt(payload.seat_limit, 10) || 1)) : (preset ? preset.seat_limit : currentSub.seat_limit);
+  const branchLimit = payload.branch_limit !== undefined ? Math.max(1, Math.min(999, parseInt(payload.branch_limit, 10) || 1)) : (preset ? preset.branch_limit : currentSub.branch_limit);
+  const subStatus = ['trial', 'active', 'past_due', 'suspended', 'cancelled', 'lifetime_free'].includes(payload.status) ? payload.status : (currentSub.status || 'active');
+  const isLifetimeFree = subStatus === 'lifetime_free' ? 1 : 0;
+  const entitlementSource = isLifetimeFree ? 'owner_grant' : 'standard';
+
+  const subCols = rawDb.prepare("PRAGMA table_info('tenant_subscriptions')").all().map(c => c.name);
+  if (!subCols.includes('is_lifetime_free')) {
+    rawDb.exec('ALTER TABLE tenant_subscriptions ADD COLUMN is_lifetime_free INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!subCols.includes('entitlement_source')) {
+    rawDb.exec("ALTER TABLE tenant_subscriptions ADD COLUMN entitlement_source TEXT NOT NULL DEFAULT 'standard'");
+  }
+  if (!subCols.includes('payment_mode')) {
+    rawDb.exec("ALTER TABLE tenant_subscriptions ADD COLUMN payment_mode TEXT NOT NULL DEFAULT 'sandbox'");
+  }
 
   rawDb.prepare(`
-    INSERT INTO tenant_subscriptions (tenant_id, plan_code, billing_cycle, seat_limit, branch_limit, status, trial_ends_at, current_period_end)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO tenant_subscriptions (tenant_id, plan_code, billing_cycle, seat_limit, branch_limit, status, trial_ends_at, current_period_end, is_lifetime_free, entitlement_source, payment_mode)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(tenant_id) DO UPDATE SET
       plan_code = excluded.plan_code,
       billing_cycle = excluded.billing_cycle,
       seat_limit = excluded.seat_limit,
       branch_limit = excluded.branch_limit,
       status = excluded.status,
-      trial_ends_at = COALESCE(excluded.trial_ends_at, tenant_subscriptions.trial_ends_at),
-      current_period_end = COALESCE(excluded.current_period_end, tenant_subscriptions.current_period_end)
+      is_lifetime_free = excluded.is_lifetime_free,
+      entitlement_source = excluded.entitlement_source,
+      payment_mode = excluded.payment_mode,
+      trial_ends_at = CASE WHEN excluded.status = 'lifetime_free' THEN NULL ELSE COALESCE(excluded.trial_ends_at, tenant_subscriptions.trial_ends_at) END,
+      current_period_end = CASE WHEN excluded.status = 'lifetime_free' THEN NULL ELSE COALESCE(excluded.current_period_end, tenant_subscriptions.current_period_end) END
   `).run(
     tenantId,
     planCode,
@@ -317,8 +333,11 @@ function updateTenantSubscription(rawDb, actorUser, tenantId, payload, req = nul
     seatLimit,
     branchLimit,
     subStatus,
-    payload.trial_ends_at || null,
-    payload.current_period_end || null
+    isLifetimeFree ? null : (payload.trial_ends_at || null),
+    isLifetimeFree ? null : (payload.current_period_end || null),
+    isLifetimeFree,
+    entitlementSource,
+    isLifetimeFree ? 'owner_exempt' : 'sandbox'
   );
 
   logPlatformAudit(rawDb, {
@@ -522,6 +541,97 @@ function createPlatformAdminUser(rawDb, { username, password, full_name = 'Platf
   return rawDb.prepare('SELECT id, tenant_id, platform_role, username, full_name, role, email, is_active, created_at FROM users WHERE id = ?').get(adminId);
 }
 
+function needsOwnerBootstrap(rawDb) {
+  ensurePlatformSchema(rawDb);
+  const row = rawDb.prepare("SELECT COUNT(*) as c FROM users WHERE platform_role = 'platform_admin' AND is_active = 1").get();
+  return (row?.c || 0) === 0;
+}
+
+function grantOwnerLifetimeEntitlement(rawDb, tenantId, actorUser = null, req = null) {
+  return updateTenantSubscription(rawDb, actorUser, tenantId, {
+    plan_code: 'enterprise',
+    billing_cycle: 'lifetime',
+    seat_limit: 9999,
+    branch_limit: 999,
+    status: 'lifetime_free'
+  }, req);
+}
+
+function bootstrapFirstOwner(rawDb, payload = {}, req = null) {
+  ensurePlatformSchema(rawDb);
+  if (!needsOwnerBootstrap(rawDb)) {
+    throw new Error('Platform Owner has already been initialized.');
+  }
+  const {
+    username,
+    password,
+    full_name = 'Platform Owner',
+    email = '',
+    phone = '',
+    business_name = '',
+    business_username = '',
+    state_name = 'Assam',
+    gst_regime = 'regular_gst',
+    gstin = '',
+    industry_type = 'general',
+    accounting_mode = 'built_in',
+    accounting_software = 'universal'
+  } = payload || {};
+
+  const platformAdmin = createPlatformAdminUser(rawDb, {
+    username,
+    password,
+    full_name,
+    email,
+    phone
+  });
+
+  let ownerWorkspace = null;
+  if (String(business_name || '').trim()) {
+    const { provisionTenant } = require('./tenantManager');
+    const bizUsername = String(business_username || `${platformAdmin.username}_biz`).trim();
+    const prov = provisionTenant(rawDb, {
+      business_name,
+      full_name,
+      username: bizUsername,
+      password,
+      email,
+      phone,
+      state_name,
+      gst_regime,
+      gstin,
+      industry_type,
+      accounting_mode,
+      accounting_software
+    });
+    const sub = grantOwnerLifetimeEntitlement(rawDb, prov.tenant.id, platformAdmin, req);
+    ownerWorkspace = {
+      tenant: prov.tenant,
+      branchId: prov.branchId,
+      businessUser: prov.user,
+      subscription: sub
+    };
+  }
+
+  logPlatformAudit(rawDb, {
+    actorUser: platformAdmin,
+    targetTenantId: ownerWorkspace?.tenant?.id || null,
+    action: 'BOOTSTRAP_FIRST_OWNER',
+    scope: 'platform_security',
+    details: {
+      platformAdminUsername: platformAdmin.username,
+      hasLifetimeWorkspace: Boolean(ownerWorkspace),
+      workspaceSlug: ownerWorkspace?.tenant?.slug || null
+    },
+    req
+  });
+
+  return {
+    platformAdmin,
+    ownerWorkspace
+  };
+}
+
 module.exports = {
   PLAN_PRESETS,
   ensurePlatformSchema,
@@ -531,6 +641,9 @@ module.exports = {
   getPlatformTenantMetadata,
   updateTenantStatus,
   updateTenantSubscription,
+  grantOwnerLifetimeEntitlement,
+  needsOwnerBootstrap,
+  bootstrapFirstOwner,
   issueSupportGrant,
   listTenantSupportGrants,
   revokeSupportGrant,
