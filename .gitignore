@@ -20,13 +20,14 @@ connector_config.json
 *.bak
 *_bak
 backups/
+archives/
 storage/
+.owner_bootstrap_token
 cloud_gateway_service/data/
 cloud_gateway_service/test_data/
 
-# Scratch, Dev/Audit Scripts & Legacy Files
+# Scratch, Legacy Audits & Temporary Files
 scratch/
-tests/
 scripts/*
 !scripts/create_platform_admin.js
 migrations/onboard_niti_entity_tenant.js

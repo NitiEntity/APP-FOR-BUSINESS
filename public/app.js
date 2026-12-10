@@ -161,6 +161,7 @@ async function refreshTenantContextUi() {
 
     // Render Settings Module toggles & filter sidebar navigation
     applyTenantModulesToUi(data.modules || {}, data.catalog || []);
+    if (typeof applyExternalAccountingUiVisibility === 'function') applyExternalAccountingUiVisibility();
   } catch (err) {
     console.error('Failed to refresh tenant context:', err);
   }
@@ -267,6 +268,7 @@ async function initializeWorkspaceData() {
     return;
   }
   await refreshTenantContextUi();
+  setUiMode(localStorage.getItem('niti_ui_mode') || 'simple');
   setDaybookToday();
   if (typeof refreshGrowthQrPreview === 'function') {
     refreshGrowthQrPreview();
@@ -275,27 +277,39 @@ async function initializeWorkspaceData() {
   await loadCustomersDatalist();
   await loadServices();
   if (currentTenantContext?.modules?.accounting_connector !== false) {
-    await checkTallyStatus();
+    if (!isBuiltInAccountingWorkspace()) {
+      await checkTallyStatus();
+      setInterval(checkTallyStatus, 20000);
+    }
     await loadAccountingConnectors();
     if (typeof loadUniversalConnectorPanel === 'function') await loadUniversalConnectorPanel();
   }
   await loadDashboardAnalytics();
   await loadSalesList();
 
-  setInterval(checkTallyStatus, 20000);
   setInterval(loadDashboardAnalytics, 30000);
 }
 
 function updateUserProfileBadge(user) {
   currentAuthUser = user || null;
+  const isPlat = user?.platform_role === 'platform_admin';
   const platBtn = document.getElementById('tab-btn-platform');
-  if (platBtn) platBtn.classList.toggle('hidden', user?.platform_role !== 'platform_admin');
+  if (platBtn) platBtn.classList.toggle('hidden', !isPlat);
+  document.querySelectorAll('[data-business-only="true"]').forEach(el => {
+    el.classList.toggle('hidden', isPlat);
+  });
+  const modeToggleBtn = document.getElementById('btn-ui-mode-toggle');
+  if (modeToggleBtn) modeToggleBtn.classList.toggle('hidden', isPlat);
+  const wsBadge = document.getElementById('top-workspace-slug');
+  if (wsBadge) {
+    wsBadge.innerText = isPlat ? 'TIER-1 PLATFORM ADMIN' : (user?.tenant_slug || 'workspace');
+  }
   const nameEl = document.getElementById('top-user-name');
   const roleEl = document.getElementById('top-user-role');
   const avatarEl = document.getElementById('top-user-avatar');
   if (user) {
     if (nameEl) nameEl.innerText = user.full_name || user.username || 'User';
-    if (roleEl) roleEl.innerText = String(user.role || 'staff').toUpperCase();
+    if (roleEl) roleEl.innerText = isPlat ? 'PLATFORM ADMIN' : String(user.role || 'staff').toUpperCase();
     if (avatarEl) avatarEl.innerText = String(user.full_name || user.username || 'U').charAt(0).toUpperCase();
   } else {
     if (nameEl) nameEl.innerText = 'Guest';
@@ -304,11 +318,15 @@ function updateUserProfileBadge(user) {
   }
 }
 
-async function showAuthGate(mode = 'login') {
+let lastPublicSignupOpen = false;
+
+async function showAuthGate(mode = 'login', opts = {}) {
   const overlay = document.getElementById('auth-gate-overlay');
   const loginPanel = document.getElementById('auth-login-panel');
   const rotatePanel = document.getElementById('auth-rotate-panel');
   const onboardingPanel = document.getElementById('auth-onboarding-panel');
+  const forgotPanel = document.getElementById('auth-forgot-panel');
+  const resetPanel = document.getElementById('auth-reset-panel');
   const modeTabs = document.getElementById('auth-mode-tabs');
   const tabBoot = document.getElementById('auth-tab-btn-bootstrap');
   const tabLogin = document.getElementById('auth-tab-btn-login');
@@ -316,28 +334,47 @@ async function showAuthGate(mode = 'login') {
   const sub = document.getElementById('auth-gate-subtitle');
   if (!overlay) return;
 
+  if (opts && opts.allowRegistration !== undefined) {
+    lastPublicSignupOpen = Boolean(opts.allowRegistration);
+  }
+  const effectiveMode = (mode === 'bootstrap' && !lastPublicSignupOpen) ? 'login' : mode;
+
   loginPanel?.classList.add('hidden');
   rotatePanel?.classList.add('hidden');
   onboardingPanel?.classList.add('hidden');
-  modeTabs?.classList.toggle('hidden', mode === 'rotate');
+  forgotPanel?.classList.add('hidden');
+  resetPanel?.classList.add('hidden');
+  modeTabs?.classList.toggle('hidden', effectiveMode === 'rotate' || effectiveMode === 'forgot' || effectiveMode === 'reset' || !lastPublicSignupOpen);
 
   if (tabBoot && tabLogin) {
     const activeCls = 'py-3 px-4 text-center border-b-2 border-indigo-600 text-indigo-600 dark:text-cyan-400';
     const inactiveCls = 'py-3 px-4 text-center border-b-2 border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200';
-    tabBoot.className = mode === 'bootstrap' ? activeCls : inactiveCls;
-    tabLogin.className = mode === 'login' ? activeCls : inactiveCls;
+    tabBoot.className = effectiveMode === 'bootstrap' ? activeCls : inactiveCls;
+    tabLogin.className = effectiveMode === 'login' ? activeCls : inactiveCls;
   }
 
-  if (mode === 'bootstrap') {
+  if (effectiveMode === 'bootstrap') {
     if (title) title.innerText = 'Business Registration & Onboarding Wizard';
     if (sub) sub.innerText = 'Create an independent business tenant workspace with GST & accounting configuration.';
     await loadOnboardingOptionsUi();
     setOnboardingStep(1);
     onboardingPanel?.classList.remove('hidden');
-  } else if (mode === 'rotate') {
+  } else if (effectiveMode === 'rotate') {
     if (title) title.innerText = 'Security Update Required';
     if (sub) sub.innerText = 'Replace temporary password before opening your workspace.';
     rotatePanel?.classList.remove('hidden');
+  } else if (effectiveMode === 'forgot') {
+    if (title) title.innerText = 'Password Recovery';
+    if (sub) sub.innerText = 'Request an expiring single-use recovery token safely.';
+    document.getElementById('auth-forgot-msg')?.classList.add('hidden');
+    document.getElementById('auth-forgot-error')?.classList.add('hidden');
+    forgotPanel?.classList.remove('hidden');
+  } else if (effectiveMode === 'reset') {
+    if (title) title.innerText = 'Set a New Strong Password';
+    if (sub) sub.innerText = 'Resetting your password automatically invalidates all prior sessions.';
+    document.getElementById('auth-reset-msg')?.classList.add('hidden');
+    document.getElementById('auth-reset-error')?.classList.add('hidden');
+    resetPanel?.classList.remove('hidden');
   } else {
     if (title) title.innerText = 'Sign In to Business Workspace';
     if (sub) sub.innerText = 'Fail-closed session authentication protects your private tenant records.';
@@ -491,6 +528,69 @@ async function handleUserLogin(e) {
   }
 }
 
+async function handleForgotPasswordUi(e) {
+  e.preventDefault();
+  const errEl = document.getElementById('auth-forgot-error');
+  const msgEl = document.getElementById('auth-forgot-msg');
+  errEl?.classList.add('hidden');
+  msgEl?.classList.add('hidden');
+  const username = document.getElementById('forgot-username')?.value.trim();
+  const tenant_slug = document.getElementById('forgot-tenant-slug')?.value.trim() || '';
+  try {
+    const res = await fetch('/api/auth/forgot-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, tenant_slug })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (errEl) { errEl.innerText = data.error || 'Could not queue recovery request'; errEl.classList.remove('hidden'); }
+      return;
+    }
+    if (msgEl) {
+      msgEl.innerText = data.message || 'Recovery request queued.';
+      msgEl.classList.remove('hidden');
+    }
+  } catch (err) {
+    if (errEl) { errEl.innerText = err.message; errEl.classList.remove('hidden'); }
+  }
+}
+
+async function handleResetPasswordUi(e) {
+  e.preventDefault();
+  const errEl = document.getElementById('auth-reset-error');
+  const msgEl = document.getElementById('auth-reset-msg');
+  errEl?.classList.add('hidden');
+  msgEl?.classList.add('hidden');
+  const token = document.getElementById('reset-token-input')?.value.trim();
+  const pwd = document.getElementById('reset-new-pwd')?.value || '';
+  const pwd2 = document.getElementById('reset-confirm-pwd')?.value || '';
+  if (pwd !== pwd2) {
+    if (errEl) { errEl.innerText = 'Passwords do not match.'; errEl.classList.remove('hidden'); }
+    return;
+  }
+  try {
+    const res = await fetch('/api/auth/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, new_password: pwd })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      if (errEl) { errEl.innerText = data.error || 'Password reset failed'; errEl.classList.remove('hidden'); }
+      return;
+    }
+    document.getElementById('auth-reset-panel')?.reset();
+    if (msgEl) {
+      msgEl.innerText = data.message || 'Password updated! You can now sign in with your new password.';
+      msgEl.classList.remove('hidden');
+    }
+    setTimeout(() => { showAuthGate('login'); }, 1200);
+  } catch (err) {
+    if (errEl) { errEl.innerText = err.message; errEl.classList.remove('hidden'); }
+  }
+}
+
 async function handleRotatePassword(e) {
   e.preventDefault();
   const errEl = document.getElementById('auth-rotate-error');
@@ -537,7 +637,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       localStorage.removeItem('niti_auth_token');
       localStorage.removeItem('niti_auth_user');
       updateUserProfileBadge(null);
-      await showAuthGate(authData.needsBootstrap ? 'bootstrap' : 'login');
+      await showAuthGate(
+        (authData.needsBootstrap && authData.registrationOpen) ? 'bootstrap' : 'login',
+        { allowRegistration: Boolean(authData.registrationOpen) }
+      );
       return;
     }
     updateUserProfileBadge(authData.user);
@@ -659,8 +762,8 @@ function toggleSidebar() {
   if (!sidebar) return;
 
   if (window.innerWidth < 1024) {
-    sidebar.classList.toggle('-translate-x-full');
-    if (backdrop) backdrop.classList.toggle('hidden');
+    const isNowClosed = sidebar.classList.toggle('-translate-x-full');
+    if (backdrop) backdrop.classList.toggle('hidden', isNowClosed);
   } else {
     sidebar.classList.toggle('w-64');
     sidebar.classList.toggle('w-20');
@@ -669,17 +772,17 @@ function toggleSidebar() {
   }
 }
 
-// Window resize listener to auto-clear mobile drawer states
+// Window resize listener to keep mobile drawer & backdrop synchronized
 window.addEventListener('resize', () => {
+  const backdrop = document.getElementById('sidebar-backdrop');
+  const sidebar = document.getElementById('app-sidebar');
+  if (!sidebar) return;
   if (window.innerWidth >= 1024) {
-    const backdrop = document.getElementById('sidebar-backdrop');
-    if (backdrop && !backdrop.classList.contains('hidden')) {
-      backdrop.classList.add('hidden');
-    }
-    const sidebar = document.getElementById('app-sidebar');
-    if (sidebar && sidebar.classList.contains('-translate-x-full')) {
-      sidebar.classList.remove('-translate-x-full');
-    }
+    backdrop?.classList.add('hidden');
+    sidebar.classList.remove('-translate-x-full');
+  } else {
+    backdrop?.classList.add('hidden');
+    sidebar.classList.add('-translate-x-full');
   }
 });
 
@@ -687,6 +790,29 @@ window.addEventListener('resize', () => {
 // NAVIGATION & TABS SWITCHER
 // -------------------------------------------------------------
 function switchTab(tabName) {
+  if (currentUiMode === 'simple' && currentAuthUser?.platform_role !== 'platform_admin') {
+    const simpleMap = {
+      sales: 'bills',
+      items: 'products',
+      purchases: 'suppliers',
+      khata: 'customers',
+      daybook: 'reports'
+    };
+    if (tabName === 'dashboard') {
+      closeSimpleSection();
+    } else if (simpleMap[tabName]) {
+      openSimpleSection(simpleMap[tabName]);
+      if (window.innerWidth < 1024) {
+        const sidebar = document.getElementById('app-sidebar');
+        const backdrop = document.getElementById('sidebar-backdrop');
+        if (sidebar && !sidebar.classList.contains('-translate-x-full')) {
+          sidebar.classList.add('-translate-x-full');
+          if (backdrop) backdrop.classList.add('hidden');
+        }
+      }
+      return;
+    }
+  }
   document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
   
   // Reset all sidebar buttons
@@ -717,6 +843,7 @@ function switchTab(tabName) {
     const labelSpan = targetBtn.querySelector('.sidebar-label');
     if (labelSpan) breadcrumb.innerText = labelSpan.innerText;
   }
+  applyPlainEnglishLabels();
 
   // Close mobile drawer if open
   if (window.innerWidth < 1024) {
@@ -777,6 +904,32 @@ async function loadDashboardAnalytics() {
     const m = data.monthly;
     document.getElementById('dash-month-rev').innerText = `₹${Number(m.revenue).toFixed(2)}`;
     document.getElementById('dash-month-net-gst').innerText = `GST Payable: ₹${Number(m.netGstPayable).toFixed(2)}`;
+
+    // Populate Simple Grade-1 Dashboard Cards
+    const smIn = document.getElementById('simple-money-in-today');
+    const smOut = document.getElementById('simple-money-out-today');
+    const smSales = document.getElementById('simple-sales-month');
+    const smOwe = document.getElementById('simple-customers-owe');
+    const smPay = document.getElementById('simple-bills-to-pay');
+    if (smIn) smIn.innerText = `₹${Number(data.today?.moneyReceived ?? ts.total ?? 0).toFixed(2)}`;
+    if (smOut) smOut.innerText = `₹${Number(data.today?.moneySpent ?? data.today?.purchases?.total ?? 0).toFixed(2)}`;
+    if (smSales) smSales.innerText = `₹${Number(m.revenue || 0).toFixed(2)}`;
+    if (smOwe) smOwe.innerText = `₹${Number(data.khata?.total || 0).toFixed(2)}`;
+    if (smPay) smPay.innerText = `₹${Number(Math.max(0, data.supplierOutstanding?.total || 0)).toFixed(2)}`;
+
+    const subTxt = document.getElementById('simple-sub-banner-text');
+    if (subTxt && data.subscription) {
+      const s = data.subscription;
+      if (Number(s.is_lifetime_free) === 1 && s.effective_status === 'lifetime_free') {
+        subTxt.innerText = 'Free Forever (Platform Owner Plan)';
+      } else if (s.effective_status === 'trial') {
+        subTxt.innerText = `Free Trial: ${s.trial_days_remaining} day(s) left`;
+      } else if (s.renewal_reminder?.dueSoon) {
+        subTxt.innerText = s.renewal_reminder.message;
+      } else {
+        subTxt.innerText = `Plan Active: ${String(s.plan_code || 'growth').toUpperCase()}`;
+      }
+    }
     document.getElementById('dash-output-gst').innerText = `₹${Number(m.outputGst).toFixed(2)}`;
     document.getElementById('dash-input-gst').innerText = `₹${Number(m.inputGstITC).toFixed(2)}`;
     document.getElementById('dash-net-gst').innerText = `₹${Number(m.netGstPayable).toFixed(2)}`;
@@ -1092,6 +1245,7 @@ async function loadServices() {
     const res = await fetch('/api/services?format=full');
     const data = await res.json();
     servicesList = Array.isArray(data) ? data : (data.items || []);
+    window._cachedServices = servicesList;
 
     const sel = document.getElementById('sel-service');
     const taskSel = document.getElementById('task-service-name');
@@ -4769,6 +4923,9 @@ function downloadAccountingExport(entityType = 'sales', swOverride = '') {
 // TALLYPRIME HUB, SYNC QUEUE & RECONCILIATION
 // -------------------------------------------------------------
 async function checkTallyStatus() {
+  if (typeof isBuiltInAccountingWorkspace === 'function' && isBuiltInAccountingWorkspace()) {
+    return;
+  }
   const dot = document.getElementById('tally-status-dot');
   const txt = document.getElementById('tally-status-text');
   const badge = document.getElementById('dash-tally-badge');
@@ -5580,6 +5737,7 @@ async function loadCustomersDatalist() {
   try {
     const res = await fetch('/api/customers');
     const customers = await res.json();
+    window._cachedCustomers = Array.isArray(customers) ? customers : [];
     const datalist = document.getElementById('customers-datalist');
     if (datalist && customers) {
       datalist.innerHTML = customers.map(c => `<option value="${c.name}">`).join('');
@@ -9880,10 +10038,13 @@ function exportWorkspaceBundleUi() {
 
 async function loadPlatformConsole() {
   try {
-    const [ovRes, tenRes, audRes] = await Promise.all([
+    const [ovRes, tenRes, audRes, bilRes, bkpRes, optRes] = await Promise.all([
       fetch('/api/platform/overview'),
       fetch('/api/platform/tenants'),
-      fetch('/api/platform/audit-logs')
+      fetch('/api/platform/audit-logs'),
+      fetch('/api/platform/billing-settings'),
+      fetch('/api/platform/backups'),
+      fetch('/api/auth/onboarding-options')
     ]);
     if (ovRes.ok) {
       const ov = await ovRes.json();
@@ -9896,6 +10057,65 @@ async function loadPlatformConsole() {
       if (sesEl) sesEl.innerText = `${h.security?.activeSessions ?? 0} live / ${h.security?.lockedUsers ?? 0} locked`;
       const grEl = document.getElementById('plat-health-grants');
       if (grEl) grEl.innerText = `${h.security?.activeSupportGrants ?? 0}`;
+      const smtpEl = document.getElementById('plat-smtp-readiness-badge');
+      if (smtpEl) {
+        const smtpReady = Boolean(h.prerequisites?.smtpConfigured);
+        smtpEl.innerText = smtpReady ? 'SMTP: Configured' : 'SMTP: Not Configured (Tokens Admin-Assisted)';
+      }
+    }
+    if (bilRes.ok) {
+      const bd = await bilRes.json();
+      const cfg = bd.billingConfig || {};
+      const pubOn = Number(cfg.public_registration_enabled || 0) === 1;
+      const pubChk = document.getElementById('plat-pub-reg-toggle');
+      const pubBadge = document.getElementById('plat-pub-reg-badge');
+      if (pubChk) pubChk.checked = pubOn;
+      if (pubBadge) {
+        pubBadge.innerText = pubOn ? 'Public Signup: Enabled' : 'Public Signup: Disabled';
+        pubBadge.className = pubOn
+          ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+          : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300';
+      }
+      const trialChk = document.getElementById('plat-trial-enabled');
+      const trialDaysEl = document.getElementById('plat-trial-days');
+      const remDaysEl = document.getElementById('plat-reminder-days');
+      if (trialChk) trialChk.checked = Number(cfg.free_trial_enabled ?? 1) === 1;
+      if (trialDaysEl) trialDaysEl.value = Number(cfg.default_trial_days ?? 14);
+      if (remDaysEl) remDaysEl.value = Number(cfg.renewal_reminder_days ?? 5);
+
+      const plansBody = document.getElementById('platform-plans-tbody');
+      if (plansBody) {
+        const plans = bd.plans || [];
+        plansBody.innerHTML = plans.map(p => {
+          const code = escConnectorText(p.plan_code);
+          return `<tr id="plat-plan-row-${code}">
+            <td class="px-3 py-2 font-mono font-bold text-indigo-600 dark:text-cyan-400 uppercase">${code}</td>
+            <td class="px-3 py-2"><input id="plat-plan-name-${code}" type="text" value="${escConnectorText(p.name)}" class="w-40 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"></td>
+            <td class="px-3 py-2"><input id="plat-plan-monthly-${code}" type="number" min="0" step="1" value="${Number(p.monthly_price_inr)}" class="w-24 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"></td>
+            <td class="px-3 py-2"><input id="plat-plan-annual-${code}" type="number" min="0" step="1" value="${Number(p.annual_price_inr)}" class="w-24 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"></td>
+            <td class="px-3 py-2"><input id="plat-plan-seats-${code}" type="number" min="1" max="9999" value="${Number(p.seat_limit)}" class="w-20 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"></td>
+            <td class="px-3 py-2"><input id="plat-plan-branches-${code}" type="number" min="1" max="999" value="${Number(p.branch_limit)}" class="w-20 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"></td>
+            <td class="px-3 py-2"><input id="plat-plan-trial-${code}" type="number" min="0" max="90" value="${Number(p.trial_days)}" class="w-16 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"></td>
+            <td class="px-3 py-2 text-right"><button type="button" onclick="savePlatformPlanUi('${code}')" class="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold">Save</button></td>
+          </tr>`;
+        }).join('') || '<tr><td colspan="8" class="px-3 py-3 text-center text-slate-400">No subscription plans configured.</td></tr>';
+      }
+    }
+    if (bkpRes.ok) {
+      const bkd = await bkpRes.json();
+      const sel = document.getElementById('plat-backup-select');
+      if (sel) {
+        const list = bkd.backups || [];
+        sel.innerHTML = '<option value="">Latest verified snapshot</option>' +
+          list.map(b => `<option value="${escConnectorText(b.filename)}">${escConnectorText(b.filename)} (${escConnectorText(b.sizeFormatted)})</option>`).join('');
+      }
+    }
+    if (optRes.ok) {
+      const od = await optRes.json();
+      const indSel = document.getElementById('plat-ob-industry');
+      if (indSel && Array.isArray(od.industries) && indSel.options.length === 0) {
+        indSel.innerHTML = od.industries.map(i => `<option value="${escConnectorText(i.id)}">${escConnectorText(i.name)}</option>`).join('');
+      }
     }
     if (tenRes.ok) {
       const td = await tenRes.json();
@@ -9906,7 +10126,7 @@ async function loadPlatformConsole() {
           <td class="px-3 py-2"><div class="font-bold text-slate-800 dark:text-white">${escConnectorText(t.business_name)}</div><div class="font-mono text-[10px] text-slate-400">${escConnectorText(t.slug)} (#${Number(t.id)})</div></td>
           <td class="px-3 py-2">${escConnectorText(t.accounting_mode)} / ${escConnectorText(t.accounting_software)}</td>
           <td class="px-3 py-2">${escConnectorText(t.plan_code || 'growth')} (${Number(t.active_users)}/${Number(t.seat_limit || 10)} seats, ${Number(t.active_branches)}/${Number(t.branch_limit || 5)} br)</td>
-          <td class="px-3 py-2 font-bold">${escConnectorText(t.status)}</td>
+          <td class="px-3 py-2 font-bold">${escConnectorText(t.subscription_status === 'lifetime_free' ? 'lifetime_free' : t.status)}</td>
           <td class="px-3 py-2 text-[11px]">${Number(t.telemetry?.failedJobs || 0)} failed jobs, ${Number(t.telemetry?.openConflicts || 0)} conflicts</td>
           <td class="px-3 py-2 text-right space-x-1">
             <button type="button" onclick="editTenantPlanPrompt(${Number(t.id)}, '${escConnectorText(t.plan_code || 'growth')}')" class="px-2 py-0.5 rounded bg-indigo-600 text-white text-[10px]">Plan</button>
@@ -9931,6 +10151,133 @@ async function loadPlatformConsole() {
       }
     }
   } catch (_) {}
+}
+
+async function savePlatformPolicyUi(e) {
+  if (e) e.preventDefault();
+  try {
+    const pubReg = Boolean(document.getElementById('plat-pub-reg-toggle')?.checked);
+    const trialOn = Boolean(document.getElementById('plat-trial-enabled')?.checked);
+    const trialDays = parseInt(document.getElementById('plat-trial-days')?.value || '14', 10);
+    const remDays = parseInt(document.getElementById('plat-reminder-days')?.value || '5', 10);
+    const res = await fetch('/api/platform/billing-settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        free_trial_enabled: trialOn,
+        default_trial_days: trialDays,
+        renewal_reminder_days: remDays,
+        public_registration_enabled: pubReg
+      })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast('Platform registration & trial policy saved.', 'success');
+      await loadPlatformConsole();
+    } else {
+      showToast(data.error || 'Could not update policy', 'error');
+    }
+  } catch (err) {
+    showToast('Policy save failed: ' + err.message, 'error');
+  }
+}
+
+async function savePlatformPlanUi(planCode) {
+  try {
+    const payload = {
+      name: document.getElementById(`plat-plan-name-${planCode}`)?.value.trim(),
+      monthly_price_inr: parseFloat(document.getElementById(`plat-plan-monthly-${planCode}`)?.value || '0'),
+      annual_price_inr: parseFloat(document.getElementById(`plat-plan-annual-${planCode}`)?.value || '0'),
+      seat_limit: parseInt(document.getElementById(`plat-plan-seats-${planCode}`)?.value || '1', 10),
+      branch_limit: parseInt(document.getElementById(`plat-plan-branches-${planCode}`)?.value || '1', 10),
+      trial_days: parseInt(document.getElementById(`plat-plan-trial-${planCode}`)?.value || '14', 10)
+    };
+    const res = await fetch(`/api/platform/plans/${encodeURIComponent(planCode)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(`Updated ${planCode.toUpperCase()} plan pricing & limits.`, 'success');
+      await loadPlatformConsole();
+    } else {
+      showToast(data.error || 'Failed to save plan', 'error');
+    }
+  } catch (err) {
+    showToast('Plan update failed: ' + err.message, 'error');
+  }
+}
+
+async function createControlledTenantUi(e) {
+  if (e) e.preventDefault();
+  const statusEl = document.getElementById('plat-ob-status');
+  if (statusEl) statusEl.innerText = 'Provisioning tenant workspace...';
+  try {
+    const payload = {
+      business_name: document.getElementById('plat-ob-biz')?.value.trim(),
+      full_name: document.getElementById('plat-ob-name')?.value.trim(),
+      username: document.getElementById('plat-ob-user')?.value.trim(),
+      password: document.getElementById('plat-ob-pass')?.value || '',
+      industry_type: document.getElementById('plat-ob-industry')?.value || 'general',
+      state_name: document.getElementById('plat-ob-state')?.value.trim() || 'Assam',
+      gst_regime: document.getElementById('plat-ob-gst-regime')?.value || 'regular_gst',
+      gstin: document.getElementById('plat-ob-gstin')?.value.trim().toUpperCase(),
+      accounting_mode: 'built_in',
+      accounting_software: 'universal'
+    };
+    const res = await fetch('/api/platform/tenants', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      if (statusEl) statusEl.innerText = data.error || 'Failed to provision tenant';
+      showToast(data.error || 'Controlled provisioning failed', 'error');
+      return;
+    }
+    document.getElementById('plat-onboard-form')?.reset();
+    const stateInp = document.getElementById('plat-ob-state');
+    if (stateInp) stateInp.value = 'Assam';
+    if (statusEl) statusEl.innerText = `Created "${data.tenant?.business_name}" (slug: ${data.tenant?.slug}, status: ${data.tenantContext?.subscription?.status || 'trial'})`;
+    showToast(`Provisioned controlled workspace ${data.tenant?.business_name}`, 'success');
+    await loadPlatformConsole();
+  } catch (err) {
+    if (statusEl) statusEl.innerText = err.message;
+  }
+}
+
+async function runPlatformRestoreDrillUi() {
+  const out = document.getElementById('plat-restore-result');
+  const backupFile = document.getElementById('plat-backup-select')?.value || '';
+  if (out) {
+    out.classList.remove('hidden');
+    out.innerText = 'Running isolated SQLite integrity & balance verification...';
+  }
+  try {
+    const res = await fetch('/api/platform/backups/verify-restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(backupFile ? { backup_file: backupFile } : {})
+    });
+    const data = await res.json();
+    if (out) {
+      out.innerText = JSON.stringify({
+        success: data.success,
+        backupFile: data.backupFile,
+        integrity: data.integrity,
+        fkViolations: data.fkViolations,
+        balancedJournals: data.balancedJournals,
+        tenantCount: data.tenantCount,
+        drilledAt: data.drilledAt
+      }, null, 2);
+    }
+    if (data.success) showToast('Backup restore probe verified OK', 'success');
+    await loadPlatformConsole();
+  } catch (err) {
+    if (out) out.innerText = String(err.message || err);
+  }
 }
 
 async function updateTenantStatusUi(tenantId, nextStatus) {
@@ -10081,4 +10428,687 @@ async function changePlanUi(planCode) {
       showToast(data.error || 'Plan change rejected', 'error');
     }
   } catch (_) {}
+}
+
+// ==============================================================
+// SIMPLE GRADE-1-FRIENDLY BUSINESS MODE & GUIDED WIZARDS
+// ==============================================================
+let currentUiMode = localStorage.getItem('niti_ui_mode') || 'simple';
+
+function applyPlainEnglishLabels() {
+  const isSimple = currentUiMode === 'simple';
+  document.querySelectorAll('[data-simple-text][data-adv-text]').forEach(el => {
+    el.innerHTML = isSimple ? el.getAttribute('data-simple-text') : el.getAttribute('data-adv-text');
+  });
+}
+
+function isBuiltInAccountingWorkspace() {
+  const t = currentTenantContext?.tenant;
+  if (!t) return true;
+  return t.accounting_mode === 'built_in' || t.accounting_software === 'universal';
+}
+
+function applyExternalAccountingUiVisibility() {
+  const isBuiltIn = isBuiltInAccountingWorkspace();
+  const isSimple = currentUiMode === 'simple';
+  const connEnabled = currentTenantContext?.modules?.accounting_connector !== false;
+  document.querySelectorAll('[data-tally-indicator="true"]').forEach(el => {
+    el.classList.toggle('hidden', isBuiltIn || isSimple || !connEnabled);
+  });
+  const builtinCard = document.getElementById('adv-builtin-accounting-card');
+  if (builtinCard) {
+    builtinCard.classList.toggle('hidden', isSimple || !isBuiltIn);
+  }
+}
+
+function setUiMode(mode) {
+  currentUiMode = mode === 'advanced' ? 'advanced' : 'simple';
+  localStorage.setItem('niti_ui_mode', currentUiMode);
+  const isSimple = currentUiMode === 'simple';
+
+  document.getElementById('simple-home-dashboard')?.classList.toggle('hidden', !isSimple);
+  document.getElementById('simple-dedicated-view')?.classList.add('hidden');
+  document.getElementById('advanced-home-dashboard')?.classList.toggle('hidden', isSimple);
+  document.querySelectorAll('[data-advanced-only="true"]').forEach(el => {
+    el.classList.toggle('hidden', isSimple);
+  });
+
+  const lbl = document.getElementById('ui-mode-label');
+  const ico = document.getElementById('ui-mode-icon');
+  if (lbl) lbl.innerText = isSimple ? 'Simple Mode' : 'Advanced Accounting';
+  if (ico) ico.className = isSimple ? 'ph-bold ph-sparkle text-sm' : 'ph-bold ph-chart-line-up text-sm';
+
+  applyPlainEnglishLabels();
+  const stockBtn = document.getElementById('btn-simple-my-stock');
+  const gstBtn = document.getElementById('btn-simple-my-gst');
+  if (stockBtn && currentTenantContext?.modules?.inventory_stock === false) stockBtn.classList.add('opacity-50');
+  if (gstBtn && currentTenantContext?.modules?.gst_compliance === false) gstBtn.classList.add('opacity-50');
+  if (typeof applyExternalAccountingUiVisibility === 'function') applyExternalAccountingUiVisibility();
+}
+
+function toggleUiMode() {
+  setUiMode(currentUiMode === 'simple' ? 'advanced' : 'simple');
+}
+
+function openSimpleStockView() {
+  openSimpleSection('stock');
+}
+
+function openSimpleReports() {
+  openSimpleSection('reports');
+}
+
+function openSimpleGst() {
+  openSimpleSection('gst');
+}
+
+function openSimpleCustomerAction() {
+  openSimpleSection('customers');
+}
+
+function closeSimpleSection() {
+  document.getElementById('simple-dedicated-view')?.classList.add('hidden');
+  if (currentUiMode === 'simple') {
+    document.getElementById('simple-home-dashboard')?.classList.remove('hidden');
+  }
+  const breadcrumb = document.getElementById('top-active-tab-title');
+  if (breadcrumb) breadcrumb.innerText = 'My Business';
+}
+
+async function openSimpleSection(section) {
+  document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
+  document.getElementById('tab-dashboard')?.classList.remove('hidden');
+  document.getElementById('simple-home-dashboard')?.classList.add('hidden');
+  document.getElementById('advanced-home-dashboard')?.classList.add('hidden');
+  const wrap = document.getElementById('simple-dedicated-view');
+  const titleEl = document.getElementById('simple-sec-title');
+  const subEl = document.getElementById('simple-sec-subtitle');
+  const actionsEl = document.getElementById('simple-sec-actions');
+  const bodyEl = document.getElementById('simple-sec-body');
+  if (!wrap || !bodyEl) return;
+  wrap.classList.remove('hidden');
+  bodyEl.innerHTML = '<div class="p-8 text-center text-sm text-slate-500">Loading...</div>';
+  if (actionsEl) actionsEl.innerHTML = '';
+
+  const mainScroll = document.getElementById('main-content-scroll');
+  if (mainScroll) mainScroll.scrollTop = 0;
+
+  try {
+    if (section === 'bills') {
+      if (titleEl) titleEl.innerText = 'My Bills';
+      if (subEl) subEl.innerText = 'Every sale bill you made. Click Print to share or save.';
+      document.getElementById('top-active-tab-title').innerText = 'My Bills';
+      if (actionsEl) actionsEl.innerHTML = `<button type="button" onclick="openSimpleWizard('sale')" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm">+ New Sale</button>`;
+      const res = await fetch('/api/sales?limit=50&type=all');
+      const rows = await res.json();
+      if (!res.ok) throw new Error(rows?.error || 'Unable to load bills');
+      const list = Array.isArray(rows) ? rows : (rows.sales || []);
+      bodyEl.innerHTML = list.length ? `<div class="grid grid-cols-1 gap-3">${list.map(s => `
+        <div class="bg-white dark:bg-[#131c31] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="text-base font-extrabold text-slate-900 dark:text-white">${escapeHtml(s.customer_name || 'Walk in Customer')}</div>
+            <div class="text-xs text-slate-500 mt-0.5">Bill #${escapeHtml(s.invoice_no)} • ${escapeHtml(s.invoice_date)} • Paid by ${escapeHtml(s.payment_mode)}</div>
+          </div>
+          <div class="flex items-center gap-3">
+            <div class="text-lg font-black text-indigo-600 dark:text-cyan-400">₹${Number(s.total_amount || 0).toFixed(2)}</div>
+            <a href="/api/invoices/${Number(s.id)}/print" target="_blank" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white text-xs font-bold transition">Print Bill</a>
+          </div>
+        </div>
+      `).join('')}</div>` : '<div class="bg-white dark:bg-[#131c31] p-8 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-3"><p class="text-base font-bold">No bills made yet.</p><button type="button" onclick="openSimpleWizard(\'sale\')" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-bold text-sm">Make Your First Bill</button></div>';
+
+    } else if (section === 'customers') {
+      if (titleEl) titleEl.innerText = 'My Customers';
+      if (subEl) subEl.innerText = 'See who owes you money and collect payments easily.';
+      document.getElementById('top-active-tab-title').innerText = 'My Customers';
+      if (actionsEl) actionsEl.innerHTML = `<button type="button" onclick="openSimpleWizard('customer')" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm">+ Add Customer</button>`;
+      const res = await fetch('/api/khata');
+      const custs = await res.json();
+      if (!res.ok) throw new Error(custs?.error || 'Unable to load customers');
+      const list = Array.isArray(custs) ? custs : [];
+      bodyEl.innerHTML = list.length ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${list.map(c => {
+        const due = Number(c.balance_due || 0);
+        return `<div class="bg-white dark:bg-[#131c31] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="text-base font-extrabold text-slate-900 dark:text-white">${escapeHtml(c.name)}</div>
+              <div class="text-xs text-slate-500">${escapeHtml(c.phone || 'No phone')} ${c.address ? '• ' + escapeHtml(c.address) : ''}</div>
+            </div>
+            <div class="text-right">
+              <div class="text-[11px] font-bold ${due > 0 ? 'text-amber-600' : 'text-emerald-600'}">${due > 0 ? 'Owes You' : 'All Clear'}</div>
+              <div class="text-lg font-black">${due > 0 ? '₹' + due.toFixed(2) : '₹0.00'}</div>
+            </div>
+          </div>
+          ${due > 0 ? `<div class="flex gap-2 pt-1">
+            <input id="simple-cust-pay-${Number(c.id)}" type="number" step="0.01" min="1" value="${due.toFixed(2)}" class="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-bold">
+            <button type="button" onclick="simpleCollectCustomerPayment(${Number(c.id)})" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Record Received</button>
+          </div>` : ''}
+        </div>`;
+      }).join('')}</div>` : '<div class="bg-white dark:bg-[#131c31] p-8 rounded-2xl text-center font-bold">No customers yet. Click + Add Customer above.</div>';
+
+    } else if (section === 'suppliers') {
+      if (titleEl) titleEl.innerText = 'My Suppliers';
+      if (subEl) subEl.innerText = 'People you buy stock from and bills you need to pay.';
+      document.getElementById('top-active-tab-title').innerText = 'My Suppliers';
+      const [supRes, purRes] = await Promise.all([fetch('/api/supplier-khata'), fetch('/api/purchases?limit=20')]);
+      const supData = await supRes.json();
+      const purData = await purRes.json();
+      const vendors = supData.vendors || [];
+      const payable = Number(supData.summary?.total_outstanding_payable || 0);
+      const purchases = Array.isArray(purData) ? purData : (purData.purchases || []);
+      bodyEl.innerHTML = `
+        <div class="bg-white dark:bg-[#131c31] p-4 rounded-2xl border border-orange-200 dark:border-orange-900/60 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="text-xs font-bold text-orange-700 dark:text-orange-400">Total Money You Need to Pay Suppliers</div>
+            <div class="text-2xl font-black text-slate-900 dark:text-white mt-0.5">₹${payable.toFixed(2)}</div>
+          </div>
+          <button type="button" onclick="openSimpleWizard('expense')" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">+ Record Expense Paid</button>
+        </div>
+        <form onsubmit="simpleRecordSupplierBill(event)" class="bg-white dark:bg-[#131c31] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+          <div class="text-sm font-extrabold text-slate-800 dark:text-white">Record a New Supplier Bill</div>
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+            <input id="sim-sup-name" required placeholder="Supplier name *" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm">
+            <input id="sim-sup-amount" required type="number" min="1" step="0.01" placeholder="Bill amount ₹ *" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-bold">
+            <select id="sim-sup-mode" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm">
+              <option value="Due">Will Pay Later (Credit)</option>
+              <option value="Cash">Paid Cash Now</option>
+              <option value="Bank">Paid Bank/UPI Now</option>
+            </select>
+            <button type="submit" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm">Save Supplier Bill</button>
+          </div>
+        </form>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          ${vendors.map(v => `
+            <div class="bg-white dark:bg-[#131c31] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
+              <div class="flex items-start justify-between">
+                <div>
+                  <div class="text-base font-extrabold">${escapeHtml(v.vendor_name)}</div>
+                  <div class="text-xs text-slate-500">${Number(v.bill_count)} bill(s) • Bought ₹${Number(v.total_purchases || 0).toFixed(2)}</div>
+                </div>
+                <div class="text-right">
+                  <div class="text-[11px] font-bold ${Number(v.balance_due) > 0 ? 'text-rose-600' : 'text-emerald-600'}">${Number(v.balance_due) > 0 ? 'To Pay' : 'Settled'}</div>
+                  <div class="text-lg font-black">₹${Number(v.balance_due || 0).toFixed(2)}</div>
+                </div>
+              </div>
+              ${Number(v.balance_due) > 0 ? `<div class="flex gap-2">
+                <input id="sim-sup-pay-${escapeHtml(v.vendor_name).replace(/[^a-zA-Z0-9]/g, '_')}" type="number" step="0.01" min="1" value="${Number(v.balance_due).toFixed(2)}" class="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-bold">
+                <button type="button" onclick="simplePaySupplier('${escapeHtml(v.vendor_name)}', 'sim-sup-pay-${escapeHtml(v.vendor_name).replace(/[^a-zA-Z0-9]/g, '_')}')" class="px-3.5 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">Pay Now</button>
+              </div>` : ''}
+            </div>
+          `).join('') || `<div class="col-span-2 bg-white dark:bg-[#131c31] p-6 rounded-2xl border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-500">No supplier bills yet (${purchases.length} total recorded).</div>`}
+        </div>`;
+
+    } else if (section === 'products') {
+      if (titleEl) titleEl.innerText = 'My Products & Services';
+      if (subEl) subEl.innerText = 'Manage the prices of items or services you sell.';
+      document.getElementById('top-active-tab-title').innerText = 'My Products';
+      const res = await fetch('/api/services?format=full');
+      const itemsPayload = await res.json();
+      const list = Array.isArray(itemsPayload) ? itemsPayload : (itemsPayload.items || []);
+      bodyEl.innerHTML = `
+        <form onsubmit="simpleAddProduct(event)" class="bg-white dark:bg-[#131c31] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+          <div class="text-sm font-extrabold">Add a New Product or Service</div>
+          <div class="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+            <input id="sim-prod-name" required placeholder="Item / Service Name *" class="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm">
+            <input id="sim-prod-price" required type="number" min="1" step="0.01" placeholder="Selling Price ₹ *" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-bold">
+            <select id="sim-prod-type" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm">
+              <option value="good">Physical Product</option>
+              <option value="service">Service</option>
+            </select>
+            <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm">Save Item</button>
+          </div>
+        </form>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">${list.map(p => `
+          <div class="bg-white dark:bg-[#131c31] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-sm font-extrabold">${escapeHtml(p.name)}</div>
+              <div class="text-xs text-slate-500">${p.item_type === 'good' ? 'Product' : 'Service'} • Tax ${Number(p.gst_rate || 0)}%</div>
+            </div>
+            <div class="text-base font-black text-indigo-600 dark:text-cyan-400">₹${Number(p.default_gross_price || 0).toFixed(2)}</div>
+          </div>
+        `).join('') || '<div class="col-span-3 p-6 text-center text-sm text-slate-500">No items added yet.</div>'}</div>`;
+
+    } else if (section === 'stock') {
+      if (titleEl) titleEl.innerText = 'My Stock';
+      if (subEl) subEl.innerText = 'See how many products you have left and quickly update counts.';
+      document.getElementById('top-active-tab-title').innerText = 'My Stock';
+      if (currentTenantContext?.modules?.inventory_stock === false) {
+        bodyEl.innerHTML = '<div class="bg-white dark:bg-[#131c31] p-8 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-2"><p class="text-base font-bold">Stock tracking is turned off for your business type.</p><p class="text-xs text-slate-500">Service businesses do not need physical stock counts. You can enable Inventory anytime in Settings & Plan.</p></div>';
+        return;
+      }
+      const res = await fetch('/api/services?format=full');
+      const itemsPayload = await res.json();
+      const goods = (Array.isArray(itemsPayload) ? itemsPayload : (itemsPayload.items || [])).filter(i => i.item_type === 'good');
+      bodyEl.innerHTML = goods.length ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${goods.map(g => {
+        const qty = Number(g.stock_quantity || 0);
+        const low = qty <= Number(g.min_stock_alert || 5);
+        return `<div class="bg-white dark:bg-[#131c31] p-4 rounded-2xl border ${low ? 'border-amber-300 dark:border-amber-800' : 'border-slate-200 dark:border-slate-800'} flex items-center justify-between gap-3">
+          <div>
+            <div class="text-base font-extrabold">${escapeHtml(g.name)}</div>
+            <div class="text-xs ${low ? 'text-amber-600 font-bold' : 'text-slate-500'}">${low ? 'Low Stock Alert' : 'In Stock'} • Unit: ${escapeHtml(g.unit || 'Piece')}</div>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="simpleAdjustStock(${Number(g.id)}, 'OUTWARD_DAMAGE', 1)" class="w-9 h-9 rounded-xl bg-rose-100 text-rose-700 font-black text-base">-</button>
+            <div class="min-w-[48px] text-center text-xl font-black">${qty}</div>
+            <button type="button" onclick="simpleAdjustStock(${Number(g.id)}, 'INWARD_ADJUST', 1)" class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 font-black text-base">+</button>
+          </div>
+        </div>`;
+      }).join('')}</div>` : '<div class="bg-white dark:bg-[#131c31] p-8 rounded-2xl border border-slate-200 dark:border-slate-800 text-center font-bold">No physical stock products yet. Add a Physical Product in My Products first.</div>';
+
+    } else if (section === 'reports') {
+      if (titleEl) titleEl.innerText = 'My Business Reports';
+      if (subEl) subEl.innerText = 'Plain-English summary of your daily cash, monthly sales, and profit.';
+      document.getElementById('top-active-tab-title').innerText = 'My Reports';
+      if (actionsEl) actionsEl.innerHTML = `<button type="button" onclick="window.print()" class="px-4 py-2 rounded-xl bg-slate-800 text-white font-bold text-xs">Print Summary</button><button type="button" onclick="setUiMode('advanced')" class="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 font-bold text-xs">Accountant Statements &rarr;</button>`;
+      const today = getLocalDateString();
+      const [dashRes, dayRes, pnlRes] = await Promise.all([
+        fetch('/api/analytics/dashboard'),
+        fetch(`/api/daybook?date=${encodeURIComponent(today)}`),
+        fetch('/api/accounting/profit-loss')
+      ]);
+      const dash = await dashRes.json();
+      const day = await dayRes.json();
+      const pnl = pnlRes.ok ? await pnlRes.json() : {};
+      const netProfit = Number(pnl.net_profit ?? (Number(dash.monthly?.revenue || 0) - Number(day.summary?.cashOutTotal || 0)));
+      const entries = [...(day.sales || []).map(s => ({ label: `Sale #${s.invoice_no} (${s.customer_name})`, amt: `+₹${Number(s.total_amount).toFixed(2)}`, cls: 'text-emerald-600' })),
+        ...(day.adjustments || []).map(a => ({ label: `${a.category} (${a.notes || ''})`, amt: `${a.type === 'CASH_IN' ? '+' : '-'}₹${Number(a.amount).toFixed(2)}`, cls: a.type === 'CASH_IN' ? 'text-emerald-600' : 'text-rose-600' }))];
+      bodyEl.innerHTML = `
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div class="bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-emerald-200 dark:border-emerald-900/60"><div class="text-xs font-bold text-emerald-600">Money Received Today</div><div class="text-2xl font-black mt-1">₹${Number(dash.today?.moneyReceived || 0).toFixed(2)}</div></div>
+          <div class="bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-rose-200 dark:border-rose-900/60"><div class="text-xs font-bold text-rose-600">Money Spent Today</div><div class="text-2xl font-black mt-1">₹${Number(dash.today?.moneySpent || 0).toFixed(2)}</div></div>
+          <div class="bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-indigo-200 dark:border-indigo-900/60"><div class="text-xs font-bold text-indigo-600">Total Sales This Month</div><div class="text-2xl font-black mt-1">₹${Number(dash.monthly?.revenue || 0).toFixed(2)}</div></div>
+          <div class="bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-violet-200 dark:border-violet-900/60"><div class="text-xs font-bold text-violet-600">Estimated Business Profit</div><div class="text-2xl font-black mt-1">₹${netProfit.toFixed(2)}</div></div>
+        </div>
+        <div class="bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
+          <h3 class="text-sm font-extrabold">Today's Money Activity (${escapeHtml(today)})</h3>
+          ${entries.length ? entries.map(e => `<div class="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800 text-sm"><span>${escapeHtml(e.label)}</span><span class="font-bold ${e.cls}">${escapeHtml(e.amt)}</span></div>`).join('') : '<p class="text-xs text-slate-500 py-3">No bills or cash entries recorded today.</p>'}
+        </div>`;
+
+    } else if (section === 'gst') {
+      if (titleEl) titleEl.innerText = 'My GST Summary';
+      if (subEl) subEl.innerText = 'Easy monthly summary of tax collected and tax paid.';
+      document.getElementById('top-active-tab-title').innerText = 'My GST';
+      if (currentTenantContext?.tenant?.tax_regime === 'unregistered') {
+        bodyEl.innerHTML = '<div class="bg-white dark:bg-[#131c31] p-8 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-2"><p class="text-base font-bold">Your business is set as Unregistered (No GST Filing Needed).</p><p class="text-xs text-slate-500">Bills are generated without GST tax columns.</p></div>';
+        return;
+      }
+      if (actionsEl) actionsEl.innerHTML = `<a href="/api/accounting/export?software=cleartax_gst&type=sales" class="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs">Download Monthly Tax Sheet</a>`;
+      const res = await fetch('/api/reports/gst');
+      const g = await res.json();
+      if (!res.ok) throw new Error(g?.error || 'Unable to load GST report');
+      const outG = Number(g.gstr1?.totals?.totalGst || 0);
+      const inG = Number(g.gstr3b?.eligibleItc?.total || 0);
+      const netG = Number(g.gstr3b?.netLiability?.totalNetPayable || 0);
+      const taxableSales = Number(g.gstr1?.totals?.taxable || 0);
+      bodyEl.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-indigo-200 dark:border-indigo-900/60">
+            <div class="text-xs font-bold text-indigo-600">Tax Collected on Sales</div>
+            <div class="text-2xl font-black mt-1">₹${outG.toFixed(2)}</div>
+            <div class="text-[11px] text-slate-500 mt-1">On sales of ₹${taxableSales.toFixed(2)} (${Number(g.gstr1?.totalInvoices || 0)} bills)</div>
+          </div>
+          <div class="bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-emerald-200 dark:border-emerald-900/60">
+            <div class="text-xs font-bold text-emerald-600">Tax Already Paid on Purchases</div>
+            <div class="text-2xl font-black mt-1">₹${inG.toFixed(2)}</div>
+            <div class="text-[11px] text-slate-500 mt-1">From ${Number(g.gstr3b?.eligibleItc?.billCount || 0)} supplier bills</div>
+          </div>
+          <div class="bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-amber-200 dark:border-amber-900/60">
+            <div class="text-xs font-bold text-amber-700">Estimated Net Tax to Pay</div>
+            <div class="text-2xl font-black mt-1">₹${netG.toFixed(2)}</div>
+            <div class="text-[11px] text-slate-500 mt-1">Tax collected minus purchase tax credit</div>
+          </div>
+        </div>`;
+    }
+  } catch (err) {
+    bodyEl.innerHTML = `<div class="bg-rose-50 dark:bg-rose-950/30 p-6 rounded-2xl border border-rose-200 text-rose-700 text-sm font-bold">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function simpleCollectCustomerPayment(customerId) {
+  const inp = document.getElementById(`simple-cust-pay-${customerId}`);
+  const amt = parseFloat(inp?.value || '0');
+  if (!(amt > 0)) return;
+  const res = await fetch('/api/khata/payment', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ customer_id: customerId, amount: amt, payment_mode: 'Cash', notes: 'Collected in Simple Mode' })
+  });
+  const data = await res.json();
+  if (res.ok && data.success) {
+    showToast('Customer payment recorded!', 'success');
+    await loadDashboardAnalytics();
+    await openSimpleSection('customers');
+  } else showToast(data.error || 'Could not save payment', 'error');
+}
+
+async function simpleRecordSupplierBill(e) {
+  e.preventDefault();
+  const vendor_name = document.getElementById('sim-sup-name')?.value.trim();
+  const amt = parseFloat(document.getElementById('sim-sup-amount')?.value || '0');
+  const payment_mode = document.getElementById('sim-sup-mode')?.value || 'Due';
+  const res = await fetch('/api/purchases', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      bill_no: `SUP-${Date.now().toString().slice(-6)}`,
+      vendor_name,
+      bill_date: getLocalDateString(),
+      category: 'Purchase Goods',
+      payment_mode,
+      taxable_amount: amt,
+      gst_rate: 0
+    })
+  });
+  const data = await res.json();
+  if (res.ok && data.success) {
+    showToast('Supplier bill saved!', 'success');
+    await loadDashboardAnalytics();
+    await openSimpleSection('suppliers');
+  } else showToast(data.error || 'Could not save supplier bill', 'error');
+}
+
+async function simplePaySupplier(vendorName, inputId) {
+  const amt = parseFloat(document.getElementById(inputId)?.value || '0');
+  if (!(amt > 0)) return;
+  const res = await fetch('/api/supplier-khata/payment', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ vendor_name: vendorName, amount: amt, payment_mode: 'Cash', notes: 'Paid via Simple Mode' })
+  });
+  const data = await res.json();
+  if (res.ok && data.success) {
+    showToast('Supplier payment recorded!', 'success');
+    await loadDashboardAnalytics();
+    await openSimpleSection('suppliers');
+  } else showToast(data.error || 'Could not pay supplier', 'error');
+}
+
+async function simpleAddProduct(e) {
+  e.preventDefault();
+  const name = document.getElementById('sim-prod-name')?.value.trim();
+  const default_gross_price = parseFloat(document.getElementById('sim-prod-price')?.value || '0');
+  const item_type = document.getElementById('sim-prod-type')?.value || 'good';
+  const res = await fetch('/api/services', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, default_gross_price, item_type, gst_rate: 0, stock_quantity: item_type === 'good' ? 1 : 0 })
+  });
+  const data = await res.json();
+  if (res.ok && data.success) {
+    showToast('Product / service saved!', 'success');
+    await loadServices();
+    await openSimpleSection('products');
+  } else showToast(data.error || 'Could not save item', 'error');
+}
+
+async function simpleAdjustStock(serviceId, movementType, qty) {
+  const res = await fetch('/api/items/stock-adjust', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ service_id: serviceId, movement_type: movementType, quantity: qty, notes: 'Quick stock count in Simple Mode' })
+  });
+  const data = await res.json();
+  if (res.ok && data.success) {
+    showToast('Stock count updated!', 'success');
+    await openSimpleSection('stock');
+  } else showToast(data.error || 'Stock update failed', 'error');
+}
+
+function openSimpleHelpModal() {
+  document.getElementById('simple-help-modal')?.classList.remove('hidden');
+}
+
+const simpleWizState = {
+  type: 'sale',
+  step: 1,
+  maxSteps: 5,
+  data: {}
+};
+
+async function openSimpleWizard(type) {
+  simpleWizState.type = type;
+  simpleWizState.step = 1;
+  simpleWizState.data = {
+    customer_name: 'Walk in Customer',
+    item_name: '',
+    quantity: 1,
+    rate: '',
+    gst_rate: currentTenantContext?.tenant?.tax_regime === 'unregistered' ? 0 : 18,
+    payment_mode: 'Cash',
+    expense_title: '',
+    amount: '',
+    phone: '',
+    address: ''
+  };
+  if (type === 'sale') simpleWizState.maxSteps = 5;
+  else if (type === 'expense') simpleWizState.maxSteps = 4;
+  else if (type === 'customer') simpleWizState.maxSteps = 4;
+  else simpleWizState.maxSteps = 3;
+
+  document.getElementById('simple-wiz-error')?.classList.add('hidden');
+  document.getElementById('simple-wizard-modal')?.classList.remove('hidden');
+  renderSimpleWizardStep();
+}
+
+function closeSimpleWizard() {
+  document.getElementById('simple-wizard-modal')?.classList.add('hidden');
+}
+
+function captureSimpleWizardInputs() {
+  const getVal = id => document.getElementById(id)?.value;
+  if (getVal('wiz-cust-name') !== undefined) simpleWizState.data.customer_name = getVal('wiz-cust-name');
+  if (getVal('wiz-item-name') !== undefined) simpleWizState.data.item_name = getVal('wiz-item-name');
+  if (getVal('wiz-qty') !== undefined) simpleWizState.data.quantity = Math.max(1, parseFloat(getVal('wiz-qty')) || 1);
+  if (getVal('wiz-rate') !== undefined) simpleWizState.data.rate = parseFloat(getVal('wiz-rate')) || '';
+  if (getVal('wiz-pay-mode') !== undefined) simpleWizState.data.payment_mode = getVal('wiz-pay-mode');
+  if (getVal('wiz-gst-rate') !== undefined) simpleWizState.data.gst_rate = parseFloat(getVal('wiz-gst-rate')) || 0;
+  if (getVal('wiz-exp-title') !== undefined) simpleWizState.data.expense_title = getVal('wiz-exp-title');
+  if (getVal('wiz-amount') !== undefined) simpleWizState.data.amount = parseFloat(getVal('wiz-amount')) || '';
+  if (getVal('wiz-phone') !== undefined) simpleWizState.data.phone = getVal('wiz-phone');
+  if (getVal('wiz-address') !== undefined) simpleWizState.data.address = getVal('wiz-address');
+}
+
+function renderSimpleWizardStep() {
+  const { type, step, maxSteps, data } = simpleWizState;
+  const titles = { sale: 'New Sale', expense: 'Add Money Spent', customer: 'Add New Customer', money_in: 'Add Money Received' };
+  document.getElementById('simple-wiz-title').innerText = titles[type] || 'Business Task';
+  document.getElementById('simple-wiz-step-text').innerText = `Step ${step} of ${maxSteps}`;
+
+  document.getElementById('btn-wiz-back')?.classList.toggle('hidden', step <= 1);
+  document.getElementById('btn-wiz-next')?.classList.toggle('hidden', step >= maxSteps);
+  document.getElementById('btn-wiz-save')?.classList.toggle('hidden', step < maxSteps);
+
+  const body = document.getElementById('simple-wiz-body');
+  if (!body) return;
+
+  if (type === 'sale') {
+    if (step === 1) {
+      const custs = (window._cachedCustomers || []).map(c => `<option value="${escapeHtml(c.name)}" ${data.customer_name === c.name ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 1: Choose a customer</label>
+        <p class="text-xs text-slate-500">Pick who is buying from you, or leave "Walk in Customer".</p>
+        <input id="wiz-cust-name" list="wiz-cust-list" value="${escapeHtml(data.customer_name)}" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">
+        <datalist id="wiz-cust-list"><option value="Walk in Customer">${custs}</datalist>`;
+    } else if (step === 2) {
+      const svcs = (window._cachedServices || []).map(s => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)} (₹${s.default_gross_price})</option>`).join('');
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 2: Add the product or service</label>
+        <p class="text-xs text-slate-500">Type or pick what you are selling and how many.</p>
+        <input id="wiz-item-name" list="wiz-svc-list" value="${escapeHtml(data.item_name)}" placeholder="e.g., Consultation or Store Item" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">
+        <datalist id="wiz-svc-list">${svcs}</datalist>
+        <label class="block text-xs font-bold mt-2">Quantity (How many?)</label>
+        <input id="wiz-qty" type="number" min="1" value="${data.quantity || 1}" class="w-32 px-4 py-2.5 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">`;
+    } else if (step === 3) {
+      const matched = (window._cachedServices || []).find(s => s.name === data.item_name);
+      const val = data.rate !== '' ? data.rate : (matched ? matched.default_gross_price : '');
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 3: Enter the amount (₹ per item)</label>
+        <p class="text-xs text-slate-500">Enter the price and how the customer paid.</p>
+        <input id="wiz-rate" type="number" min="0" step="0.01" value="${val}" placeholder="Amount in ₹" class="w-full px-4 py-3 text-lg rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-extrabold">
+        <label class="block text-xs font-bold mt-3">How did the customer pay?</label>
+        <select id="wiz-pay-mode" class="w-full px-4 py-3 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">
+          <option value="Cash" ${data.payment_mode === 'Cash' ? 'selected' : ''}>Cash</option>
+          <option value="UPI" ${data.payment_mode === 'UPI' ? 'selected' : ''}>UPI / GPay / PhonePe</option>
+          <option value="Bank" ${data.payment_mode === 'Bank' ? 'selected' : ''}>Bank Transfer / Card</option>
+          <option value="Due" ${data.payment_mode === 'Due' ? 'selected' : ''}>Customer Will Pay Later</option>
+        </select>`;
+    } else if (step === 4) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 4: Check the tax (GST)</label>
+        <p class="text-xs text-slate-500">Choose 0% if your business does not charge GST.</p>
+        <select id="wiz-gst-rate" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">
+          <option value="0" ${Number(data.gst_rate) === 0 ? 'selected' : ''}>0% — No Tax</option>
+          <option value="5" ${Number(data.gst_rate) === 5 ? 'selected' : ''}>5% GST</option>
+          <option value="12" ${Number(data.gst_rate) === 12 ? 'selected' : ''}>12% GST</option>
+          <option value="18" ${Number(data.gst_rate) === 18 ? 'selected' : ''}>18% GST</option>
+          <option value="28" ${Number(data.gst_rate) === 28 ? 'selected' : ''}>28% GST</option>
+        </select>`;
+    } else {
+      const total = (Number(data.quantity || 1) * Number(data.rate || 0)).toFixed(2);
+      body.innerHTML = `<div class="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+        <div class="text-base font-extrabold text-emerald-800 dark:text-emerald-300">Step 5: Confirm &amp; Save Bill</div>
+        <div class="text-sm"><strong>Customer:</strong> ${escapeHtml(data.customer_name)}</div>
+        <div class="text-sm"><strong>Item / Service:</strong> ${escapeHtml(data.item_name)} × ${data.quantity}</div>
+        <div class="text-sm"><strong>Payment:</strong> ${escapeHtml(data.payment_mode)}</div>
+        <div class="text-sm"><strong>Tax Rate:</strong> ${data.gst_rate}%</div>
+        <div class="text-xl font-black pt-2">Total Bill: ₹${total}</div>
+      </div>`;
+    }
+  } else if (type === 'expense') {
+    if (step === 1) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 1: What did you buy or pay for?</label>
+        <p class="text-xs text-slate-500">Pick a quick option or type your own reason.</p>
+        <div class="flex flex-wrap gap-2">${['Shop Rent', 'Electricity Bill', 'Supplies', 'Transport', 'Staff Pay', 'Tea & Snacks'].map(x => `<button type="button" onclick="document.getElementById('wiz-exp-title').value='${x}'" class="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold">${x}</button>`).join('')}</div>
+        <input id="wiz-exp-title" value="${escapeHtml(data.expense_title)}" placeholder="e.g., Shop Rent" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">`;
+    } else if (step === 2) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 2: How much did you pay?</label>
+        <input id="wiz-amount" type="number" min="1" step="0.01" value="${data.amount}" placeholder="Enter ₹ amount" class="w-full px-4 py-3 text-xl rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-extrabold">`;
+    } else if (step === 3) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 3: Choose payment method</label>
+        <select id="wiz-pay-mode" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">
+          <option value="Cash" ${data.payment_mode === 'Cash' ? 'selected' : ''}>Cash</option>
+          <option value="UPI" ${data.payment_mode === 'UPI' ? 'selected' : ''}>UPI / Online</option>
+          <option value="Bank" ${data.payment_mode === 'Bank' ? 'selected' : ''}>Bank Account</option>
+        </select>`;
+    } else {
+      body.innerHTML = `<div class="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-2">
+        <div class="text-base font-extrabold text-rose-800 dark:text-rose-300">Step 4: Confirm &amp; Save Expense</div>
+        <div><strong>Paid For:</strong> ${escapeHtml(data.expense_title)}</div>
+        <div><strong>Paid By:</strong> ${escapeHtml(data.payment_mode)}</div>
+        <div class="text-xl font-black pt-1">Amount Spent: ₹${Number(data.amount || 0).toFixed(2)}</div>
+      </div>`;
+    }
+  } else if (type === 'customer') {
+    if (step === 1) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 1: Customer name</label>
+        <p class="text-xs text-slate-500">Write your customer's full name.</p>
+        <input id="wiz-cust-name" value="${escapeHtml(data.customer_name === 'Walk in Customer' ? '' : data.customer_name)}" placeholder="e.g., Ramesh Kumar" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">`;
+    } else if (step === 2) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 2: Phone number (Optional)</label>
+        <input id="wiz-phone" type="tel" value="${escapeHtml(data.phone)}" placeholder="10-digit mobile number" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">`;
+    } else if (step === 3) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 3: Address (Optional)</label>
+        <input id="wiz-address" value="${escapeHtml(data.address)}" placeholder="Shop/house area or city" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">`;
+    } else {
+      body.innerHTML = `<div class="p-4 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-2">
+        <div class="text-base font-extrabold text-sky-800 dark:text-sky-300">Step 4: Confirm &amp; Save Customer</div>
+        <div><strong>Name:</strong> ${escapeHtml(data.customer_name)}</div>
+        <div><strong>Phone:</strong> ${escapeHtml(data.phone || 'Not entered')}</div>
+        <div><strong>Address:</strong> ${escapeHtml(data.address || 'Not entered')}</div>
+      </div>`;
+    }
+  } else {
+    // money_in
+    if (step === 1) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 1: What did you receive money for?</label>
+        <input id="wiz-exp-title" value="${escapeHtml(data.expense_title)}" placeholder="e.g., Customer Payment or Cash Deposit" class="w-full px-4 py-3 text-base rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-bold">`;
+    } else if (step === 2) {
+      body.innerHTML = `<label class="block text-base font-extrabold">Step 2: How much did you receive?</label>
+        <input id="wiz-amount" type="number" min="1" step="0.01" value="${data.amount}" placeholder="Enter ₹ amount" class="w-full px-4 py-3 text-xl rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-extrabold">`;
+    } else {
+      body.innerHTML = `<div class="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+        <div class="text-base font-extrabold text-emerald-800 dark:text-emerald-300">Step 3: Confirm &amp; Save Money Received</div>
+        <div><strong>Reason:</strong> ${escapeHtml(data.expense_title || 'Money Received')}</div>
+        <div class="text-xl font-black pt-1">Amount Received: ₹${Number(data.amount || 0).toFixed(2)}</div>
+      </div>`;
+    }
+  }
+}
+
+function simpleWizardPrev() {
+  captureSimpleWizardInputs();
+  if (simpleWizState.step > 1) {
+    simpleWizState.step--;
+    renderSimpleWizardStep();
+  }
+}
+
+function simpleWizardNext() {
+  captureSimpleWizardInputs();
+  const errEl = document.getElementById('simple-wiz-error');
+  errEl?.classList.add('hidden');
+  const { type, step, data } = simpleWizState;
+  if (type === 'sale' && step === 2 && !String(data.item_name || '').trim()) {
+    errEl.innerText = 'Please enter or select a product or service.'; errEl.classList.remove('hidden'); return;
+  }
+  if (type === 'sale' && step === 3 && !(Number(data.rate) > 0)) {
+    errEl.innerText = 'Please enter a valid price greater than 0.'; errEl.classList.remove('hidden'); return;
+  }
+  if ((type === 'expense' || type === 'money_in') && step === 1 && !String(data.expense_title || '').trim()) {
+    errEl.innerText = 'Please write what this money was for.'; errEl.classList.remove('hidden'); return;
+  }
+  if ((type === 'expense' || type === 'money_in') && step === 2 && !(Number(data.amount) > 0)) {
+    errEl.innerText = 'Please enter a valid amount greater than 0.'; errEl.classList.remove('hidden'); return;
+  }
+  if (type === 'customer' && step === 1 && !String(data.customer_name || '').trim()) {
+    errEl.innerText = 'Please write the customer name.'; errEl.classList.remove('hidden'); return;
+  }
+  if (simpleWizState.step < simpleWizState.maxSteps) {
+    simpleWizState.step++;
+    renderSimpleWizardStep();
+  }
+}
+
+async function submitSimpleWizard() {
+  captureSimpleWizardInputs();
+  const errEl = document.getElementById('simple-wiz-error');
+  errEl?.classList.add('hidden');
+  const { type, data } = simpleWizState;
+  try {
+    let res, json;
+    if (type === 'sale') {
+      res = await fetch('/api/sales', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer_name: data.customer_name || 'Walk in Customer',
+          payment_mode: data.payment_mode || 'Cash',
+          pricing_type: 'inclusive',
+          items: [{ service_name: data.item_name, quantity: Number(data.quantity || 1), gross_rate: Number(data.rate || 0), gst_rate: Number(data.gst_rate || 0) }]
+        })
+      });
+      json = await res.json();
+    } else if (type === 'expense' || type === 'money_in') {
+      res = await fetch('/api/daybook/adjustments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adjustment_date: getLocalDateString(),
+          type: type === 'expense' ? 'CASH_OUT' : 'CASH_IN',
+          category: data.expense_title || (type === 'expense' ? 'Expense' : 'Income'),
+          amount: Number(data.amount || 0),
+          notes: `Via Simple Mode (${data.payment_mode || 'Cash'})`
+        })
+      });
+      json = await res.json();
+    } else if (type === 'customer') {
+      res = await fetch('/api/customers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: data.customer_name, phone: data.phone || '', address: data.address || '' })
+      });
+      json = await res.json();
+    }
+    if (!res.ok || !json.success) {
+      if (errEl) { errEl.innerText = json?.error || 'Could not save entry'; errEl.classList.remove('hidden'); }
+      return;
+    }
+    closeSimpleWizard();
+    if (typeof showToast === 'function') showToast('Saved cleanly!', 'success');
+    await loadDashboardAnalytics();
+    if (type === 'sale') await loadSalesList();
+    if (type === 'customer') await loadCustomersDatalist();
+  } catch (err) {
+    if (errEl) { errEl.innerText = err.message; errEl.classList.remove('hidden'); }
+  }
 }

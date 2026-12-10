@@ -1,0 +1,22 @@
+{
+  "name": "portalledger-business-connect",
+  "version": "1.6.0",
+  "description": "Multi-Tenant Business Management, Double-Entry Accounting, Universal Accounting Connectors, CRM, WhatsApp Cloud & Local TallyPrime Sync SaaS Platform",
+  "main": "server.js",
+  "private": true,
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {},
+  "devDependencies": {},
+  "scripts": {
+    "start": "node server.js",
+    "test": "node tests/run_all.js",
+    "backup": "node backup_db.js",
+    "create-platform-admin": "node scripts/create_platform_admin.js",
+    "tally-connector": "node tallyConnectorService.js",
+    "cloud-agent": "node cloudSyncAgent.js",
+    "supervisor": "node localProductionSupervisor.js",
+    "test:gateway": "node cloud_gateway_service/test_gateway.js"
+  }
+}

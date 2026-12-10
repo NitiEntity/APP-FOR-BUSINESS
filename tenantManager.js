@@ -65,6 +65,66 @@ const INDUSTRY_PRESETS = {
       { name: 'Standard Business Service', sac_code: '998599', item_type: 'service', unit: 'Service', gst_rate: 18, price: 200, category: 'Services' },
       { name: 'Standard Product Item', sac_code: '9608', item_type: 'good', unit: 'Piece', gst_rate: 18, price: 100, category: 'Goods' }
     ]
+  },
+  shop: {
+    modules: { core_billing: 1, gst_compliance: 1, double_entry_ledger: 1, inventory_stock: 1, crm_pipeline: 1, whatsapp_inbox: 1, growth_marketing: 0, accounting_connector: 1 },
+    starterItems: [
+      { name: 'Shop Product Item', sac_code: '9999', item_type: 'good', unit: 'Piece', gst_rate: 18, price: 100, category: 'Shop Goods' },
+      { name: 'Counter Service', sac_code: '998599', item_type: 'service', unit: 'Service', gst_rate: 18, price: 50, category: 'Services' }
+    ]
+  },
+  freelancer: {
+    modules: { core_billing: 1, gst_compliance: 1, double_entry_ledger: 1, inventory_stock: 0, crm_pipeline: 1, whatsapp_inbox: 1, growth_marketing: 0, accounting_connector: 1 },
+    starterItems: [
+      { name: 'Project Milestone / Hourly Work', sac_code: '998399', item_type: 'service', unit: 'Project', gst_rate: 18, price: 2000, category: 'Freelance Work' },
+      { name: 'Design / Technical Retainer', sac_code: '998314', item_type: 'service', unit: 'Service', gst_rate: 18, price: 5000, category: 'Freelance Work' }
+    ]
+  },
+  consultant: {
+    modules: { core_billing: 1, gst_compliance: 1, double_entry_ledger: 1, inventory_stock: 0, crm_pipeline: 1, whatsapp_inbox: 1, growth_marketing: 0, accounting_connector: 1 },
+    starterItems: [
+      { name: 'Consultation Session', sac_code: '998311', item_type: 'service', unit: 'Session', gst_rate: 18, price: 1500, category: 'Consulting' },
+      { name: 'Advisory Retainer', sac_code: '998231', item_type: 'service', unit: 'Month', gst_rate: 18, price: 5000, category: 'Consulting' }
+    ]
+  },
+  restaurant: {
+    modules: { core_billing: 1, gst_compliance: 1, double_entry_ledger: 1, inventory_stock: 1, crm_pipeline: 0, whatsapp_inbox: 1, growth_marketing: 1, accounting_connector: 1 },
+    starterItems: [
+      { name: 'Meal / Combo Order', sac_code: '996331', item_type: 'service', unit: 'Plate', gst_rate: 5, price: 250, category: 'Restaurant Menu' },
+      { name: 'Beverage / Packed Drink', sac_code: '2202', item_type: 'good', unit: 'Bottle', gst_rate: 12, price: 60, category: 'Beverages' }
+    ]
+  },
+  bakery: {
+    modules: { core_billing: 1, gst_compliance: 1, double_entry_ledger: 1, inventory_stock: 1, crm_pipeline: 1, whatsapp_inbox: 1, growth_marketing: 1, accounting_connector: 1 },
+    starterItems: [
+      { name: 'Custom Cake / Pastry Box', sac_code: '1905', item_type: 'good', unit: 'Box', gst_rate: 5, price: 500, category: 'Bakery Items' },
+      { name: 'Bread & Snacks Item', sac_code: '1905', item_type: 'good', unit: 'Pack', gst_rate: 5, price: 80, category: 'Bakery Items' }
+    ]
+  },
+  small_manufacturer: {
+    modules: { core_billing: 1, gst_compliance: 1, double_entry_ledger: 1, inventory_stock: 1, crm_pipeline: 1, whatsapp_inbox: 0, growth_marketing: 0, accounting_connector: 1 },
+    starterItems: [
+      { name: 'Manufactured Finished Product', sac_code: '9999', item_type: 'good', unit: 'Unit', gst_rate: 18, price: 1200, category: 'Finished Goods' },
+      { name: 'Job Work / Fabrication Service', sac_code: '9988', item_type: 'service', unit: 'Job', gst_rate: 18, price: 600, category: 'Job Work' }
+    ]
+  },
+  distributor: {
+    modules: { core_billing: 1, gst_compliance: 1, double_entry_ledger: 1, inventory_stock: 1, crm_pipeline: 1, whatsapp_inbox: 1, growth_marketing: 0, accounting_connector: 1 },
+    starterItems: [
+      { name: 'Distributor Case / Carton', sac_code: '9999', item_type: 'good', unit: 'Case', gst_rate: 18, price: 2000, category: 'Distribution' }
+    ]
+  },
+  wholesaler: {
+    modules: { core_billing: 1, gst_compliance: 1, double_entry_ledger: 1, inventory_stock: 1, crm_pipeline: 1, whatsapp_inbox: 1, growth_marketing: 0, accounting_connector: 1 },
+    starterItems: [
+      { name: 'Wholesale Bulk Lot', sac_code: '9999', item_type: 'good', unit: 'Lot', gst_rate: 18, price: 5000, category: 'Wholesale' }
+    ]
+  },
+  trading_business: {
+    modules: { core_billing: 1, gst_compliance: 1, double_entry_ledger: 1, inventory_stock: 1, crm_pipeline: 1, whatsapp_inbox: 1, growth_marketing: 0, accounting_connector: 1 },
+    starterItems: [
+      { name: 'Trading Commodity Item', sac_code: '9999', item_type: 'good', unit: 'Piece', gst_rate: 18, price: 500, category: 'Trading Goods' }
+    ]
   }
 };
 
@@ -379,11 +439,24 @@ function provisionTenant(rawDb, payload) {
     `).run(tenantId, stateName, stateCode);
     branchId = Number(bIns.lastInsertRowid);
 
-    const trialEndsAt = new Date(Date.now() + 14 * 86400000).toISOString();
+    let trialEnabled = 1;
+    let trialDays = 14;
+    try {
+      const cfg = rawDb.prepare('SELECT free_trial_enabled, default_trial_days FROM saas_platform_settings WHERE id = 1').get();
+      if (cfg) {
+        trialEnabled = Number(cfg.free_trial_enabled || 0);
+        trialDays = Math.max(0, parseInt(cfg.default_trial_days || 14, 10));
+      }
+    } catch (_) {}
+
+    const initialStatus = trialEnabled && trialDays > 0 ? 'trial' : 'past_due';
+    const trialEndsAt = initialStatus === 'trial'
+      ? new Date(Date.now() + trialDays * 86400000).toISOString()
+      : null;
     rawDb.prepare(`
       INSERT INTO tenant_subscriptions (tenant_id, plan_code, billing_cycle, seat_limit, branch_limit, status, trial_ends_at)
-      VALUES (?, 'growth', 'monthly', 10, 5, 'trial', ?)
-    `).run(tenantId, trialEndsAt);
+      VALUES (?, 'growth', 'monthly', 10, 5, ?, ?)
+    `).run(tenantId, initialStatus, trialEndsAt);
 
     for (const mod of MODULE_CATALOG) {
       const enabled = mod.locked ? 1 : (moduleMap[mod.key] ? 1 : 0);

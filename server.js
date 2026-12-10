@@ -153,12 +153,20 @@ const { BACKUP_DIR, performBackup, verifyBackupIntegrity, listBackupHistory, ver
 const {
   SAAS_PLAN_CATALOG,
   ensureBillingAndSecuritySchema,
+  getPlanCatalog,
+  getPlatformBillingConfig,
+  isPublicRegistrationEnabled,
+  getPlatformAdminBillingAndSecurityConfig,
+  updatePlanConfig,
+  updatePlatformBillingConfig,
+  getEffectiveSubscriptionState,
   enforceSubscriptionStanding,
   createBillingCheckout,
   processVerifiedBillingWebhook,
   changeTenantSubscriptionPlan,
   cancelTenantSubscription,
   getTenantBillingSummary,
+  getSmtpReadiness,
   createPasswordResetToken,
   consumePasswordResetToken
 } = require('./saasBilling');
@@ -178,7 +186,10 @@ const {
   verifySupportGrantToken,
   buildTenantWorkspaceExport,
   requestTenantDeletion,
-  createPlatformAdminUser
+  createPlatformAdminUser,
+  grantOwnerLifetimeEntitlement,
+  needsOwnerBootstrap,
+  bootstrapFirstOwner
 } = require('./platformControl');
 
 const { calculateGst, round2, formatIndianCurrency } = require('./gstEngine');
@@ -250,6 +261,27 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // Initialize Auth & Security Defaults
 ensureDefaultAdmin(rawDb);
+
+// Single-use First-Owner Bootstrap Setup Token (created ONLY when zero platform_admin users exist)
+const OWNER_BOOTSTRAP_TOKEN_FILE = path.join(path.dirname(DB_PATH), '.owner_bootstrap_token');
+let ownerBootstrapState = null;
+
+function refreshOwnerBootstrapToken() {
+  try {
+    if (!needsOwnerBootstrap(rawDb)) {
+      ownerBootstrapState = null;
+      if (fs.existsSync(OWNER_BOOTSTRAP_TOKEN_FILE)) fs.unlinkSync(OWNER_BOOTSTRAP_TOKEN_FILE);
+      return;
+    }
+    const token = process.env.OWNER_BOOTSTRAP_TOKEN
+      ? String(process.env.OWNER_BOOTSTRAP_TOKEN).trim()
+      : crypto.randomBytes(24).toString('hex');
+    const expiresAt = Date.now() + 60 * 60 * 1000;
+    ownerBootstrapState = { token, expiresAt };
+    fs.writeFileSync(OWNER_BOOTSTRAP_TOKEN_FILE, JSON.stringify(ownerBootstrapState, null, 2), { mode: 0o600 });
+  } catch (_) {}
+}
+refreshOwnerBootstrapToken();
 
 // Timezone-safe local date string helper (Indian Standard Time YYYY-MM-DD)
 function getLocalDateString(d = new Date()) {
@@ -506,12 +538,14 @@ function isPublicApiRoute(pathname, method) {
   if (pathname === '/api/auth/logout' && method === 'POST') return true;
   if (pathname === '/api/auth/me' && method === 'GET') return true;
   if (pathname === '/api/auth/onboarding-options' && method === 'GET') return true;
+  if (pathname === '/api/auth/bootstrap-owner' && method === 'POST') return true;
   if (pathname === '/api/auth/bootstrap-register' && method === 'POST') return true;
   if (pathname === '/api/auth/forgot-password' && method === 'POST') return true;
   if (pathname === '/api/auth/reset-password' && method === 'POST') return true;
   if (pathname === '/api/tenants/register' && method === 'POST') return true;
   if (pathname === '/api/billing/webhook' && method === 'POST') return true;
   if (pathname === '/api/public/catalog' && method === 'GET') return true;
+  if (pathname === '/api/plans' && method === 'GET') return true;
   if (pathname === '/api/leads/website' && method === 'POST') return true;
   if (pathname === '/api/leads/google-forms' && method === 'POST') return true;
   if (pathname === '/api/whatsapp/webhook' && (method === 'GET' || method === 'POST')) return true;
@@ -607,10 +641,52 @@ function getRequiredRoleForRoute(pathname, method) {
   if (pathname.startsWith('/api/tally/') && method === 'POST') return 'manager';
   if (pathname === '/api/whatsapp/campaigns' && method === 'POST') return 'manager';
   if (pathname.startsWith('/api/whatsapp/campaigns/') && method === 'POST') return 'manager';
+  if (pathname === '/api/facebook/test-lead' && method === 'POST') return 'manager';
   if (pathname.startsWith('/api/facebook/campaigns/') && method === 'POST') return 'manager';
 
   // Default: any active authenticated role ('staff' | 'manager' | 'admin')
   return 'staff';
+}
+
+function listLocalBackupArchives() {
+  if (!fs.existsSync(BACKUP_DIR)) return [];
+  return fs.readdirSync(BACKUP_DIR)
+    .filter(f => f.startsWith('portal_accounting_backup_') && f.endsWith('.db'))
+    .map(f => {
+      const stats = fs.statSync(path.join(BACKUP_DIR, f));
+      return {
+        filename: f,
+        sizeBytes: stats.size,
+        sizeFormatted: (stats.size / 1024 / 1024).toFixed(2) + ' MB',
+        createdAt: stats.mtime.toISOString()
+      };
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function streamLocalBackupArchive(rawFilename, res) {
+  const filename = path.basename(rawFilename);
+  if (!/^portal_accounting_backup_[0-9_]+\.db$/.test(filename)) {
+    return sendJson(res, 400, { success: false, error: 'Invalid backup file requested' });
+  }
+  const filePath = path.join(BACKUP_DIR, filename);
+  if (!fs.existsSync(filePath)) {
+    return sendJson(res, 404, { success: false, error: 'Backup file not found' });
+  }
+  const stat = fs.statSync(filePath);
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream',
+    'Content-Disposition': `attachment; filename="${filename}"`,
+    'Content-Length': stat.size
+  });
+  return fs.createReadStream(filePath).pipe(res);
+}
+
+function isFullBackupAuthorized(database, user) {
+  if (!user) return false;
+  // Whole-host SQLite DB backup, restore & download belong strictly to Tier-1 Platform Administrator;
+  // regular tenants export only their own isolated data via /api/tenant/export-workspace.
+  return user.platform_role === 'platform_admin';
 }
 
 const server = http.createServer(async (req, res) => {
@@ -667,8 +743,8 @@ const server = http.createServer(async (req, res) => {
 
   // Rate Limiting on sensitive webhook & auth endpoints
   const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1').split(',')[0].trim();
-  if ((pathname === '/api/facebook/webhook' || pathname === '/api/whatsapp/webhook' || pathname === '/api/billing/webhook' || pathname === '/api/auth/login' || pathname === '/api/auth/forgot-password' || pathname === '/api/auth/reset-password' || pathname === '/api/auth/bootstrap-register' || pathname === '/api/tenants/register' || pathname === '/api/leads/google-forms' || pathname === '/api/leads/website') && method === 'POST') {
-    const rateCategory = (pathname === '/api/auth/login' || pathname === '/api/auth/forgot-password' || pathname === '/api/auth/reset-password' || pathname === '/api/auth/bootstrap-register' || pathname === '/api/tenants/register')
+  if ((pathname === '/api/facebook/webhook' || pathname === '/api/whatsapp/webhook' || pathname === '/api/billing/webhook' || pathname === '/api/auth/login' || pathname === '/api/auth/forgot-password' || pathname === '/api/auth/reset-password' || pathname === '/api/auth/bootstrap-owner' || pathname === '/api/auth/bootstrap-register' || pathname === '/api/tenants/register' || pathname === '/api/leads/google-forms' || pathname === '/api/leads/website') && method === 'POST') {
+    const rateCategory = (pathname === '/api/auth/login' || pathname === '/api/auth/forgot-password' || pathname === '/api/auth/reset-password' || pathname === '/api/auth/bootstrap-owner' || pathname === '/api/auth/bootstrap-register' || pathname === '/api/tenants/register')
       ? 'auth'
       : ((pathname === '/api/leads/google-forms' || pathname === '/api/leads/website') ? 'inbound_lead' : 'webhook');
     const maxHits = rateCategory === 'inbound_lead' ? 20 : 60;
@@ -688,6 +764,7 @@ const server = http.createServer(async (req, res) => {
         success: false,
         code: 'AUTH_REQUIRED',
         needsBootstrap: needsBootstrap(rawDb),
+        needsOwnerBootstrap: needsOwnerBootstrap(rawDb),
         error: 'Authentication required. Please sign in.'
       });
     }
@@ -807,14 +884,23 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         success: true,
         needsBootstrap: needsBootstrap(rawDb),
+        needsOwnerBootstrap: needsOwnerBootstrap(rawDb),
         industries: [
-          { id: 'retail_shop', name: 'Retail Shop / Storefront', description: 'Inventory items, barcode/SKU stock tracking & fast POS billing' },
-          { id: 'service_provider', name: 'Service Provider / Digital Center', description: 'Online portal services, documentation, statutory renewals & CRM' },
-          { id: 'traders_distributors', name: 'Traders & Wholesalers', description: 'B2B GST invoicing, supplier bills, credit Khata & purchase ITC' },
-          { id: 'professional_firm', name: 'Professional Firm / Consultancy', description: 'Quotations, client retainers, SAC billing & advisory' },
-          { id: 'agency_marketing', name: 'Agency / Sales-Driven Business', description: 'Lead pipeline, WhatsApp & Meta enquiries, quotations & team follow-ups' },
-          { id: 'general', name: 'General Mixed Business', description: 'Combined products & services workspace' }
+          { id: 'shop', name: 'Shop / Local Store', description: 'Simple daily billing, customers & cash tracking' },
+          { id: 'retail_shop', name: 'Retail Store', description: 'Barcode/SKU stock tracking & fast counter billing' },
+          { id: 'service_provider', name: 'Service Provider', description: 'Service bills, bookings & customer follow-ups' },
+          { id: 'freelancer', name: 'Freelancer', description: 'Simple client invoices & payments (no stock clutter)' },
+          { id: 'consultant', name: 'Consultant / Advisor', description: 'Retainers, advisory bills & tax tracking (no stock clutter)' },
+          { id: 'restaurant', name: 'Restaurant / Cafe', description: 'Fast food billing, kitchen items & daily cash' },
+          { id: 'bakery', name: 'Bakery / Food Shop', description: 'Bakery orders, daily stock & counter sales' },
+          { id: 'small_manufacturer', name: 'Small Manufacturer / Workshop', description: 'Raw materials, finished goods & B2B bills' },
+          { id: 'distributor', name: 'Distributor', description: 'Multi-party supply bills, stock & collections' },
+          { id: 'wholesaler', name: 'Wholesaler', description: 'Bulk quantity billing, GST & credit tracking' },
+          { id: 'trading_business', name: 'Trading Business', description: 'Buy & sell goods with GST & party balances' },
+          { id: 'professional_firm', name: 'Professional Service Firm', description: 'Client retainers, quotes & formal reports' }
         ],
+        billingConfig: getPlatformBillingConfig(rawDb),
+        plans: Object.values(getPlanCatalog(rawDb)),
         gstRegimes: [
           { id: 'regular_gst', name: 'Regular GST Taxpayer', description: 'Full CGST/SGST/IGST invoicing, ITC tracking & GSTR-1 exports' },
           { id: 'composition', name: 'Composition Scheme', description: 'Simplified turnover billing without input tax credit claims' },
@@ -830,7 +916,71 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (pathname === '/api/auth/bootstrap-owner' && method === 'POST') {
+      if (!needsOwnerBootstrap(rawDb)) {
+        return sendJson(res, 403, { success: false, code: 'OWNER_ALREADY_INITIALIZED', error: 'Platform Owner is already initialized.' });
+      }
+      const b = await parseBody(req);
+      let activeState = ownerBootstrapState;
+      if (!activeState && fs.existsSync(OWNER_BOOTSTRAP_TOKEN_FILE)) {
+        try { activeState = JSON.parse(fs.readFileSync(OWNER_BOOTSTRAP_TOKEN_FILE, 'utf8')); } catch (_) {}
+      }
+      const providedToken = String(b.setup_token || req.headers['x-owner-bootstrap-token'] || '').trim();
+      const expectedToken = String(activeState?.token || '');
+      const notExpired = activeState?.expiresAt && Number(activeState.expiresAt) > Date.now();
+      const aBuf = Buffer.from(providedToken, 'utf8');
+      const bBuf = Buffer.from(expectedToken, 'utf8');
+      if (!notExpired || !expectedToken || aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
+        return sendJson(res, 401, { success: false, code: 'INVALID_BOOTSTRAP_TOKEN', error: 'Invalid or expired one-time owner bootstrap setup token.' });
+      }
+      try {
+        const result = bootstrapFirstOwner(rawDb, b, req);
+        ownerBootstrapState = null;
+        try { if (fs.existsSync(OWNER_BOOTSTRAP_TOKEN_FILE)) fs.unlinkSync(OWNER_BOOTSTRAP_TOKEN_FILE); } catch (_) {}
+        const admin = result.platformAdmin;
+        const session = createSession(rawDb, admin.id, 7, admin.tenant_id, null);
+        setSessionCookie(res, session.token, session.maxAgeSeconds, req);
+        resetLoginAttempts(rawDb, admin.id);
+        return sendJson(res, 201, {
+          success: true,
+          token: session.token,
+          user: {
+            id: admin.id,
+            tenant_id: admin.tenant_id,
+            platform_role: admin.platform_role,
+            username: admin.username,
+            full_name: admin.full_name,
+            role: admin.role,
+            email: admin.email
+          },
+          ownerWorkspace: result.ownerWorkspace ? {
+            tenant_id: result.ownerWorkspace.tenant.id,
+            slug: result.ownerWorkspace.tenant.slug,
+            business_name: result.ownerWorkspace.tenant.business_name,
+            business_username: result.ownerWorkspace.businessUser.username,
+            subscription_status: result.ownerWorkspace.subscription.status,
+            is_lifetime_free: Boolean(result.ownerWorkspace.subscription.is_lifetime_free)
+          } : null
+        });
+      } catch (bootErr) {
+        return sendJson(res, 400, { success: false, error: bootErr.message });
+      }
+    }
+
     if ((pathname === '/api/tenants/register' || pathname === '/api/auth/bootstrap-register') && method === 'POST') {
+      if (!isPublicRegistrationEnabled(rawDb)) {
+        logPlatformAudit(rawDb, {
+          action: 'PUBLIC_REGISTRATION_BLOCKED',
+          scope: 'auth_security',
+          details: { pathname },
+          req
+        });
+        return sendJson(res, 403, {
+          success: false,
+          code: 'PUBLIC_REGISTRATION_DISABLED',
+          error: 'Public registration is currently disabled. Contact the Platform Administrator.'
+        });
+      }
       const b = await parseBody(req);
       let provisioned;
       try {
@@ -922,14 +1072,19 @@ const server = http.createServer(async (req, res) => {
       const tenantCtx = (currentUser && !isPlatformAdmin && currentUser.tenant_id)
         ? getTenantContext(rawDb, currentUser.tenant_id, currentUser.active_branch_id)
         : null;
-      return sendJson(res, 200, {
+      const payload = {
         authenticated: Boolean(currentUser),
         isPlatformAdmin,
         needsBootstrap: needsBootstrap(rawDb),
+        needsOwnerBootstrap: needsOwnerBootstrap(rawDb),
         onboardingCompleted: isPlatformAdmin ? true : Boolean(tenantCtx?.tenant?.onboarding_completed),
         user: currentUser,
         tenantContext: tenantCtx
-      });
+      };
+      if (!currentUser) {
+        payload.registrationOpen = isPublicRegistrationEnabled(rawDb);
+      }
+      return sendJson(res, 200, payload);
     }
 
     if (pathname === '/api/tenant/context' && method === 'GET') {
@@ -1113,9 +1268,13 @@ const server = http.createServer(async (req, res) => {
           req
         });
       }
+      const smtpReady = getSmtpReadiness().configured;
       const resp = {
         success: true,
-        message: 'If the matching workspace user exists, a time-bound recovery token has been queued.'
+        smtpConfigured: smtpReady,
+        message: smtpReady
+          ? 'If the matching workspace user exists, a recovery email has been queued.'
+          : 'If the matching workspace user exists, a time-bound recovery token was recorded. Note: SMTP email delivery is not configured yet—contact your administrator to deliver recovery assistance.'
       };
       // Only expose reset token in isolated automated test mode, NEVER in standard runtime
       if (issued.issued && process.env.ALLOW_TEST_RESET_TOKEN === '1') {
@@ -1226,6 +1385,42 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { success: true, tenants: listPlatformTenants(rawDb) });
     }
 
+    if (pathname === '/api/platform/tenants' && method === 'POST') {
+      const b = await parseBody(req);
+      let provisioned;
+      try {
+        provisioned = provisionTenant(rawDb, b);
+      } catch (provErr) {
+        return sendJson(res, 400, { success: false, error: provErr.message });
+      }
+      const { tenant, branchId, user } = provisioned;
+      logPlatformAudit(rawDb, {
+        actorUser: currentUser,
+        targetTenantId: tenant.id,
+        action: 'PLATFORM_CONTROLLED_TENANT_ONBOARD',
+        scope: 'tenant_provisioning',
+        details: { slug: tenant.slug, industry: tenant.industry_type, accountingMode: tenant.accounting_mode },
+        req
+      });
+      const tenantCtx = getTenantContext(rawDb, tenant.id, branchId);
+      return sendJson(res, 201, {
+        success: true,
+        tenant,
+        user: {
+          id: user.id,
+          tenant_id: tenant.id,
+          tenant_uuid: tenant.tenant_uuid,
+          tenant_slug: tenant.slug,
+          business_name: tenant.business_name,
+          platform_role: user.platform_role || 'none',
+          username: user.username,
+          full_name: user.full_name,
+          role: user.role
+        },
+        tenantContext: tenantCtx
+      });
+    }
+
     if (/^\/api\/platform\/tenants\/\d+$/.test(pathname) && method === 'GET') {
       const tid = parseInt(pathname.split('/')[4], 10);
       const meta = getPlatformTenantMetadata(rawDb, tid);
@@ -1286,10 +1481,44 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, bkp);
     }
 
+    if (pathname === '/api/platform/backups' && method === 'GET') {
+      return sendJson(res, 200, { success: true, backups: listLocalBackupArchives() });
+    }
+
+    if (pathname === '/api/platform/backups/verify-restore' && method === 'POST') {
+      const b = await parseBody(req);
+      try {
+        const drillResult = verifyRestoreDrill(b.backup_file || null);
+        logPlatformAudit(rawDb, {
+          actorUser: currentUser,
+          action: 'PLATFORM_VERIFY_RESTORE_DRILL',
+          scope: 'system_health',
+          details: drillResult,
+          req
+        });
+        return sendJson(res, 200, drillResult);
+      } catch (err) {
+        return sendJson(res, 400, { success: false, error: err.message });
+      }
+    }
+
+    if (pathname.startsWith('/api/platform/backups/download/') && method === 'GET') {
+      const rawName = pathname.replace('/api/platform/backups/download/', '');
+      return streamLocalBackupArchive(rawName, res);
+    }
+
     if (pathname === '/api/platform/audit-logs' && method === 'GET') {
       ensurePlatformSchema(rawDb);
       const logs = rawDb.prepare('SELECT * FROM platform_audit_logs ORDER BY id DESC LIMIT 100').all();
       return sendJson(res, 200, { success: true, logs });
+    }
+
+    if (pathname === '/api/plans' && method === 'GET') {
+      return sendJson(res, 200, {
+        success: true,
+        billingConfig: getPlatformBillingConfig(rawDb),
+        plans: Object.values(getPlanCatalog(rawDb))
+      });
     }
 
     if (pathname === '/api/platform/admins' && method === 'POST') {
@@ -1304,6 +1533,53 @@ const server = http.createServer(async (req, res) => {
           req
         });
         return sendJson(res, 201, { success: true, admin });
+      } catch (err) {
+        return sendJson(res, 400, { success: false, error: err.message });
+      }
+    }
+
+    if (pathname === '/api/platform/billing-settings' && method === 'GET') {
+      return sendJson(res, 200, {
+        success: true,
+        billingConfig: getPlatformAdminBillingAndSecurityConfig(rawDb),
+        plans: Object.values(getPlanCatalog(rawDb))
+      });
+    }
+
+    if (pathname === '/api/platform/billing-settings' && method === 'PUT') {
+      const b = await parseBody(req);
+      const updated = updatePlatformBillingConfig(rawDb, currentUser, b, req);
+      return sendJson(res, 200, { success: true, billingConfig: updated });
+    }
+
+    if (pathname === '/api/platform/registration-settings' && method === 'GET') {
+      const cfg = getPlatformAdminBillingAndSecurityConfig(rawDb);
+      return sendJson(res, 200, {
+        success: true,
+        public_registration_enabled: Boolean(Number(cfg.public_registration_enabled) === 1),
+        updated_at: cfg.updated_at || null
+      });
+    }
+
+    if (pathname === '/api/platform/registration-settings' && method === 'PUT') {
+      const b = await parseBody(req);
+      if (b.public_registration_enabled === undefined) {
+        return sendJson(res, 400, { success: false, error: 'public_registration_enabled boolean is required.' });
+      }
+      const updated = updatePlatformBillingConfig(rawDb, currentUser, { public_registration_enabled: Boolean(b.public_registration_enabled) }, req);
+      return sendJson(res, 200, {
+        success: true,
+        public_registration_enabled: Boolean(Number(updated.public_registration_enabled) === 1),
+        updated_at: updated.updated_at || null
+      });
+    }
+
+    if (/^\/api\/platform\/plans\/[a-z0-9_-]+$/i.test(pathname) && method === 'PUT') {
+      const code = pathname.split('/')[4];
+      const b = await parseBody(req);
+      try {
+        const plan = updatePlanConfig(rawDb, currentUser, code, b, req);
+        return sendJson(res, 200, { success: true, plan });
       } catch (err) {
         return sendJson(res, 400, { success: false, error: err.message });
       }
@@ -1540,13 +1816,25 @@ const server = http.createServer(async (req, res) => {
       const debtorsTotal = khataSummary.total || 0;
       const dueSalesTotal = db.prepare("SELECT COALESCE(SUM(total_amount), 0) as s FROM sales WHERE payment_mode = 'Due' AND is_demo = 0").get().s;
 
+      // True daily cash/bank money received & money spent for simple business view
+      const todayAdjIn = db.prepare("SELECT COALESCE(SUM(amount), 0) as total FROM daybook_adjustments WHERE adjustment_date = ? AND type = 'CASH_IN'").get(today).total;
+      const todayAdjOut = db.prepare("SELECT COALESCE(SUM(amount), 0) as total FROM daybook_adjustments WHERE adjustment_date = ? AND type = 'CASH_OUT'").get(today).total;
+      const todayCustPay = db.prepare('SELECT COALESCE(SUM(amount), 0) as total FROM customer_payments WHERE payment_date = ?').get(today).total;
+      const todaySupPay = db.prepare('SELECT COALESCE(SUM(amount), 0) as total FROM supplier_payments WHERE payment_date = ?').get(today).total;
+      const todayCashSales = db.prepare("SELECT COALESCE(SUM(total_amount), 0) as total FROM sales WHERE invoice_date = ? AND payment_mode NOT IN ('Due', 'Khata')").get(today).total;
+      const todayCashPurchases = db.prepare("SELECT COALESCE(SUM(total_amount), 0) as total FROM purchases WHERE bill_date = ? AND payment_mode NOT IN ('Due', 'Khata')").get(today).total;
+      const subState = getEffectiveSubscriptionState(rawDb, currentUser.tenant_id);
+
       return sendJson(res, 200, {
         today: {
           date: today,
+          moneyReceived: Number(todayCashSales) + Number(todayCustPay) + Number(todayAdjIn),
+          moneySpent: Number(todayCashPurchases) + Number(todaySupPay) + Number(todayAdjOut),
           sales: todaySales,
           purchases: todayPurchases,
           paymentModes
         },
+        subscription: subState,
         monthly: {
           month: monthPrefix,
           revenue: monthSales.total,
@@ -5886,10 +6174,8 @@ const server = http.createServer(async (req, res) => {
         ? decryptCredential(settings.fb_app_secret, getMasterKey(rawDb))
         : (settings?.fb_app_secret || '');
 
-      if (appSecret) {
-        if (!signature || !verifyWebhookSignature(rawBody, signature, appSecret)) {
-          return sendJson(res, 401, { error: 'Invalid or missing Meta signature' });
-        }
+      if (!verifyWebhookSignature(rawBody, signature, appSecret)) {
+        return sendJson(res, 401, { error: 'Invalid or missing Meta HMAC signature / app secret' });
       }
 
       await handleWebhookEvent(body, db, async ({ fromPhone, bodyText }) => {
@@ -7309,6 +7595,9 @@ const server = http.createServer(async (req, res) => {
 
     // Automatic & Manual Database Backup with Restore Testing (Requirement 9)
     if (pathname === '/api/backup/run' && method === 'POST') {
+      if (!isFullBackupAuthorized(rawDb, currentUser)) {
+        return sendJson(res, 403, { success: false, code: 'PLATFORM_ADMIN_REQUIRED', error: 'Full multi-tenant DB backup requires Platform Admin privilege; use /api/tenant/export-workspace for single-tenant export.' });
+      }
       try {
         const backupRes = performBackup();
         logAudit(db, currentUser, 'CREATE_DATABASE_BACKUP', 'system', '0', { backupFile: backupRes.backupFile, size: backupRes.sizeBytes, integrity: backupRes.integrity }, req);
@@ -7708,13 +7997,41 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname.startsWith('/api/daybook/adjustments/') && method === 'DELETE') {
-      const id = parseInt(pathname.split('/')[4]);
-      const origAdjJe = rawDb.prepare("SELECT id FROM journal_entries WHERE tenant_id = ? AND source_type = 'daybook_adjustment' AND source_id = ? AND status = 'posted'").get(currentUser.tenant_id, id);
-      if (origAdjJe) {
-        reverseJournalEntry(rawDb, currentUser.tenant_id, origAdjJe.id, getLocalDateString(), 'Daybook Cash Adjustment Removed', currentUser.id);
+      const id = parseInt(pathname.split('/')[4], 10);
+      if (!Number.isInteger(id) || id <= 0) {
+        return sendJson(res, 404, { success: false, error: 'Cash adjustment not found' });
       }
-      db.prepare('DELETE FROM daybook_adjustments WHERE id = ?').run(id);
-      logAudit(db, currentUser, 'DELETE_DAYBOOK_ADJUSTMENT', 'daybook_adjustments', id, null, req);
+      const existingAdj = rawDb.prepare(
+        'SELECT id, adjustment_date, type, category, amount FROM daybook_adjustments WHERE id = ? AND tenant_id = ?'
+      ).get(id, currentUser.tenant_id);
+      if (!existingAdj) {
+        return sendJson(res, 404, { success: false, error: 'Cash adjustment not found' });
+      }
+      const manageTx = !rawDb.__inAccountingTx;
+      if (manageTx) {
+        rawDb.exec('BEGIN IMMEDIATE;');
+        rawDb.__inAccountingTx = true;
+      }
+      let delRes;
+      try {
+        const origAdjJe = rawDb.prepare(
+          "SELECT id FROM journal_entries WHERE tenant_id = ? AND source_type = 'daybook_adjustment' AND source_id = ? AND status = 'posted'"
+        ).get(currentUser.tenant_id, id);
+        if (origAdjJe) {
+          reverseJournalEntry(rawDb, currentUser.tenant_id, origAdjJe.id, getLocalDateString(), 'Daybook Cash Adjustment Removed', currentUser.id);
+        }
+        delRes = rawDb.prepare('DELETE FROM daybook_adjustments WHERE id = ? AND tenant_id = ?').run(id, currentUser.tenant_id);
+        if (manageTx) rawDb.exec('COMMIT;');
+      } catch (err) {
+        if (manageTx) try { rawDb.exec('ROLLBACK;'); } catch (_) {}
+        throw err;
+      } finally {
+        if (manageTx) rawDb.__inAccountingTx = false;
+      }
+      if (!delRes || delRes.changes === 0) {
+        return sendJson(res, 404, { success: false, error: 'Cash adjustment not found' });
+      }
+      logAudit(db, currentUser, 'DELETE_DAYBOOK_ADJUSTMENT', 'daybook_adjustments', id, { type: existingAdj.type, amount: existingAdj.amount }, req);
       return sendJson(res, 200, { success: true, message: 'Cash adjustment removed.' });
     }
 
@@ -8110,10 +8427,30 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname.startsWith('/api/accounting/journals/') && pathname.endsWith('/reverse') && method === 'POST') {
       const jeId = parseInt(pathname.split('/')[4], 10);
+      if (!Number.isInteger(jeId) || jeId <= 0) {
+        return sendJson(res, 404, { success: false, error: 'Journal entry not found' });
+      }
       const b = await parseBody(req);
-      const rev = reverseJournalEntry(rawDb, currentUser.tenant_id, jeId, b.reversal_date || getLocalDateString(), b.reason || 'Manual Reversal', currentUser.id);
-      logAudit(db, currentUser, 'REVERSE_JOURNAL_ENTRY', 'journal_entries', jeId, { reversalEntryNo: rev.entryNo }, req);
-      return sendJson(res, 200, rev);
+      try {
+        const rev = reverseJournalEntry(rawDb, currentUser.tenant_id, jeId, b.reversal_date || getLocalDateString(), b.reason || 'Manual Reversal', currentUser.id);
+        logAudit(db, currentUser, 'REVERSE_JOURNAL_ENTRY', 'journal_entries', jeId, { reversalEntryNo: rev.entryNo }, req);
+        return sendJson(res, 200, rev);
+      } catch (revErr) {
+        const msg = String(revErr && revErr.message ? revErr.message : 'Unable to reverse journal entry');
+        if (msg === 'Journal entry not found') {
+          return sendJson(res, 404, { success: false, error: 'Journal entry not found' });
+        }
+        if (
+          msg === 'Journal entry is already reversed' ||
+          msg === 'Only posted journal entries can be reversed' ||
+          msg.includes('period') ||
+          msg.includes('CLOSED') ||
+          msg.includes('LOCKED')
+        ) {
+          return sendJson(res, 400, { success: false, error: msg });
+        }
+        throw revErr;
+      }
     }
 
     if (pathname === '/api/accounting/notes' && method === 'GET') {
@@ -8330,6 +8667,9 @@ const server = http.createServer(async (req, res) => {
     // 10G. VERIFIED DATABASE BACKUP & RESTORE
     // ==============================================================
     if (pathname === '/api/backup/create' && method === 'POST') {
+      if (!isFullBackupAuthorized(rawDb, currentUser)) {
+        return sendJson(res, 403, { success: false, code: 'PLATFORM_ADMIN_REQUIRED', error: 'Full multi-tenant DB backup requires Platform Admin privilege; use /api/tenant/export-workspace for single-tenant export.' });
+      }
       try {
         const backupResult = performBackup();
         logAudit(db, currentUser, 'CREATE_DATABASE_BACKUP', 'system', 0, { backupFile: backupResult.backupFile, size: backupResult.sizeBytes }, req);
@@ -8340,6 +8680,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/backup/verify-restore' && method === 'POST') {
+      if (!isFullBackupAuthorized(rawDb, currentUser)) {
+        return sendJson(res, 403, { success: false, code: 'PLATFORM_ADMIN_REQUIRED', error: 'Full multi-tenant DB restore drill requires Platform Admin privilege.' });
+      }
       const b = await parseBody(req);
       try {
         const drillResult = verifyRestoreDrill(b.backup_file || null);
@@ -8351,45 +8694,17 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/backup/list' && method === 'GET') {
-      const backupDir = BACKUP_DIR;
-      if (!fs.existsSync(backupDir)) {
-        return sendJson(res, 200, { backups: [] });
+      if (!isFullBackupAuthorized(rawDb, currentUser)) {
+        return sendJson(res, 403, { success: false, code: 'PLATFORM_ADMIN_REQUIRED', error: 'Full multi-tenant DB backup listing requires Platform Admin privilege; use /api/tenant/export-workspace for single-tenant export.' });
       }
-
-      const files = fs.readdirSync(backupDir)
-        .filter(f => f.startsWith('portal_accounting_backup_') && f.endsWith('.db'))
-        .map(f => {
-          const stats = fs.statSync(path.join(backupDir, f));
-          return {
-            filename: f,
-            sizeBytes: stats.size,
-            sizeFormatted: (stats.size / 1024 / 1024).toFixed(2) + ' MB',
-            createdAt: stats.mtime.toISOString()
-          };
-        })
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-      return sendJson(res, 200, { backups: files });
+      return sendJson(res, 200, { backups: listLocalBackupArchives() });
     }
 
     if (pathname.startsWith('/api/backup/download/') && method === 'GET') {
-      const filename = path.basename(pathname.replace('/api/backup/download/', ''));
-      if (!/^portal_accounting_backup_[0-9_]+\.db$/.test(filename)) {
-        return sendJson(res, 400, { success: false, error: 'Invalid backup file requested' });
+      if (!isFullBackupAuthorized(rawDb, currentUser)) {
+        return sendJson(res, 403, { success: false, code: 'PLATFORM_ADMIN_REQUIRED', error: 'Full multi-tenant DB download requires Platform Admin privilege; use /api/tenant/export-workspace for single-tenant export.' });
       }
-
-      const filePath = path.join(BACKUP_DIR, filename);
-      if (!fs.existsSync(filePath)) {
-        return sendJson(res, 404, { success: false, error: 'Backup file not found' });
-      }
-
-      const stat = fs.statSync(filePath);
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Disposition': `attachment; filename="${filename}"`,
-        'Content-Length': stat.size
-      });
-      return fs.createReadStream(filePath).pipe(res);
+      return streamLocalBackupArchive(pathname.replace('/api/backup/download/', ''), res);
     }
 
     // ==============================================================
@@ -8649,8 +8964,8 @@ const server = http.createServer(async (req, res) => {
       }
       const includeToken = parsedUrl.query.include_token === '1';
       const settings = db.prepare('SELECT wa_webhook_verify_token FROM settings WHERE id = 1').get();
-      const actualToken = settings?.wa_webhook_verify_token || 'niti_entity_verify_token_2026';
-      const tokenForScript = includeToken ? actualToken : '<PASTE_SETTINGS_WEBHOOK_TOKEN>';
+      const actualToken = String(settings?.wa_webhook_verify_token || '').trim();
+      const tokenForScript = (includeToken && actualToken) ? actualToken : '<PASTE_SETTINGS_WEBHOOK_TOKEN>';
       const endpointUrl = parsedUrl.query.endpoint || 'http://127.0.0.1:3300/api/leads/google-forms';
       const script = generateGoogleAppsScript(tokenForScript, endpointUrl);
       return sendJson(res, 200, { success: true, endpoint: endpointUrl, script });

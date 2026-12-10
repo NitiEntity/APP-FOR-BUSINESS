@@ -17,7 +17,9 @@ connector_config.json
 console.log*
 r.name))
 backups/
+archives/
 storage/
+.owner_bootstrap_token
 scratch/
 tests/
 cloud_gateway_service/

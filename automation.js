@@ -69,15 +69,15 @@ function matchConditions(conditions, payload) {
 }
 
 async function executeAction(db, actionDef, payload, rule) {
-  const settings = db.prepare('SELECT * FROM settings WHERE id = 1').get();
-  const shopName = settings.shop_name || 'Niti Entity';
+  const settings = db.prepare('SELECT * FROM settings WHERE id = 1').get() || {};
+  const shopName = settings.shop_name || 'Your Business';
 
   switch (actionDef.action) {
     case 'send_whatsapp_welcome': {
       const phone = payload.phone || payload.customer_phone;
       const name = payload.customer_name || 'Valued Client';
       if (!phone) break;
-      const msg = `*Welcome to ${shopName}!* 👋\n\nHello *${name}*,\nThank you for reaching out regarding *${payload.service_interested || 'our services'}*. Our team is reviewing your requirements and will assist you shortly.\n\n📍 Center: ${settings.address || 'Assam'}\n📞 Helpline: ${settings.phone || '9876543210'}`;
+      const msg = `*Welcome to ${shopName}!* 👋\n\nHello *${name}*,\nThank you for reaching out regarding *${payload.service_interested || 'our services'}*. Our team is reviewing your requirements and will assist you shortly.\n\n📍 Office: ${settings.address || 'Registered Office'}\n📞 Helpline: ${settings.phone || 'Support Desk'}`;
       await sendCloudMessage(db, phone, msg, 'Welcome');
       break;
     }

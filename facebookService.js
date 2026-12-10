@@ -60,9 +60,9 @@ function verifyMetaWebhook(queryParams, db) {
   const challenge = getParam('hub.challenge');
 
   const settings = db.prepare('SELECT fb_verify_token FROM settings WHERE id = 1').get();
-  const configuredToken = settings?.fb_verify_token || 'niti_fb_lead_verify_2026';
+  const configuredToken = String(settings?.fb_verify_token || '').trim();
 
-  if (mode === 'subscribe' && token === configuredToken) {
+  if (mode === 'subscribe' && configuredToken && token === configuredToken) {
     // Record verification success in production audit table
     try {
       db.prepare(`
@@ -80,7 +80,7 @@ function verifyMetaWebhook(queryParams, db) {
  * Verify Webhook Signature (x-hub-signature-256)
  */
 function verifyWebhookSignature(rawBody, signatureHeader, appSecret) {
-  if (!appSecret || !signatureHeader) return true; // Pass if secret not yet configured
+  if (!appSecret || !signatureHeader) return false; // Strictly fail-closed when secret or header missing
   return verifyMetaSignature(rawBody, signatureHeader, appSecret).valid;
 }
 

@@ -55,14 +55,25 @@ function verifyBackupIntegrity(backupFilePath) {
 /**
  * Perform verified database backup with retention policy and restore testing
  */
-function performBackup(customRetention = MAX_BACKUPS_TO_RETAIN) {
-  if (!fs.existsSync(BACKUP_DIR)) {
-    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+function resolveDbFile(override) {
+  if (override) return path.resolve(override);
+  return process.env.PORTAL_DB_PATH ? path.resolve(process.env.PORTAL_DB_PATH) : path.join(__dirname, 'portal_accounting.db');
+}
+function resolveBackupDir(override) {
+  if (override) return path.resolve(override);
+  return process.env.PORTAL_BACKUP_DIR ? path.resolve(process.env.PORTAL_BACKUP_DIR) : path.join(__dirname, 'backups');
+}
+
+function performBackup(customRetention = MAX_BACKUPS_TO_RETAIN, opts = {}) {
+  const activeDbFile = resolveDbFile(opts.dbPath);
+  const activeBackupDir = resolveBackupDir(opts.backupDir);
+  if (!fs.existsSync(activeBackupDir)) {
+    fs.mkdirSync(activeBackupDir, { recursive: true });
   }
 
   // 1. Flush WAL log to ensure full on-disk consistency
   try {
-    const db = new DatabaseSync(DB_FILE);
+    const db = new DatabaseSync(activeDbFile);
     db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     db.close();
   } catch (err) {
@@ -74,17 +85,17 @@ function performBackup(customRetention = MAX_BACKUPS_TO_RETAIN) {
   const pad = (n) => String(n).padStart(2, '0');
   const ts = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   const backupFileName = `portal_accounting_backup_${ts}.db`;
-  const backupFilePath = path.join(BACKUP_DIR, backupFileName);
+  const backupFilePath = path.join(activeBackupDir, backupFileName);
 
   // 3. Copy database file
-  fs.copyFileSync(DB_FILE, backupFilePath);
+  fs.copyFileSync(activeDbFile, backupFilePath);
   const stats = fs.statSync(backupFilePath);
 
   // 4. RESTORE INTEGRITY TESTING
   const verification = verifyBackupIntegrity(backupFilePath);
 
   // 5. Enforce Retention Policy
-  const allBackups = fs.readdirSync(BACKUP_DIR)
+  const allBackups = fs.readdirSync(activeBackupDir)
     .filter(f => f.startsWith('portal_accounting_backup_') && f.endsWith('.db'))
     .sort()
     .reverse();
@@ -94,7 +105,7 @@ function performBackup(customRetention = MAX_BACKUPS_TO_RETAIN) {
     const toDelete = allBackups.slice(customRetention);
     for (const f of toDelete) {
       try {
-        fs.unlinkSync(path.join(BACKUP_DIR, f));
+        fs.unlinkSync(path.join(activeBackupDir, f));
         purgedCount++;
       } catch (_) {}
     }
@@ -102,7 +113,7 @@ function performBackup(customRetention = MAX_BACKUPS_TO_RETAIN) {
 
   // 6. Log verified backup to database
   try {
-    const logDb = new DatabaseSync(DB_FILE);
+    const logDb = new DatabaseSync(activeDbFile);
     logDb.prepare(`
       INSERT INTO verified_backup_logs (backup_file, backup_path, size_bytes, integrity_status, fk_violations, sales_count, customers_count, retention_purged_count)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)

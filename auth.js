@@ -116,19 +116,13 @@ function ensureDefaultAdmin(db) {
 }
 
 /**
- * Returns true when no active non-system commercial business workspace exists yet
- * OR zero active admins exist (defaults the public UI cleanly to the Registration Wizard).
+ * Returns true ONLY when zero active platform_admin or workspace admin accounts exist yet
+ * (never confuses private business workspaces with uninitialized first-owner setup).
  */
 function needsBootstrap(db) {
   try {
-    const adminRow = db.prepare("SELECT COUNT(*) as count FROM users WHERE role = 'admin' AND is_active = 1").get();
-    if ((adminRow?.count || 0) === 0) return true;
-    const tsExists = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='tenants'").get();
-    if (tsExists) {
-      const publicBiz = db.prepare("SELECT COUNT(*) as count FROM tenants WHERE status = 'active' AND slug != 'niti-entity'").get();
-      if ((publicBiz?.count || 0) === 0) return true;
-    }
-    return false;
+    const adminRow = db.prepare("SELECT COUNT(*) as count FROM users WHERE is_active = 1 AND (role = 'admin' OR platform_role = 'platform_admin')").get();
+    return (adminRow?.count || 0) === 0;
   } catch (_) {
     return true;
   }
