@@ -155,6 +155,8 @@ const {
   ensureBillingAndSecuritySchema,
   getPlanCatalog,
   getPlatformBillingConfig,
+  isPublicRegistrationEnabled,
+  getPlatformAdminBillingAndSecurityConfig,
   updatePlanConfig,
   updatePlatformBillingConfig,
   getEffectiveSubscriptionState,
@@ -164,6 +166,7 @@ const {
   changeTenantSubscriptionPlan,
   cancelTenantSubscription,
   getTenantBillingSummary,
+  getSmtpReadiness,
   createPasswordResetToken,
   consumePasswordResetToken
 } = require('./saasBilling');
@@ -965,6 +968,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     if ((pathname === '/api/tenants/register' || pathname === '/api/auth/bootstrap-register') && method === 'POST') {
+      if (!isPublicRegistrationEnabled(rawDb)) {
+        logPlatformAudit(rawDb, {
+          action: 'PUBLIC_REGISTRATION_BLOCKED',
+          scope: 'auth_security',
+          details: { pathname },
+          req
+        });
+        return sendJson(res, 403, {
+          success: false,
+          code: 'PUBLIC_REGISTRATION_DISABLED',
+          error: 'Public registration is currently disabled. Contact the Platform Administrator.'
+        });
+      }
       const b = await parseBody(req);
       let provisioned;
       try {
@@ -1056,7 +1072,7 @@ const server = http.createServer(async (req, res) => {
       const tenantCtx = (currentUser && !isPlatformAdmin && currentUser.tenant_id)
         ? getTenantContext(rawDb, currentUser.tenant_id, currentUser.active_branch_id)
         : null;
-      return sendJson(res, 200, {
+      const payload = {
         authenticated: Boolean(currentUser),
         isPlatformAdmin,
         needsBootstrap: needsBootstrap(rawDb),
@@ -1064,7 +1080,11 @@ const server = http.createServer(async (req, res) => {
         onboardingCompleted: isPlatformAdmin ? true : Boolean(tenantCtx?.tenant?.onboarding_completed),
         user: currentUser,
         tenantContext: tenantCtx
-      });
+      };
+      if (!currentUser) {
+        payload.registrationOpen = isPublicRegistrationEnabled(rawDb);
+      }
+      return sendJson(res, 200, payload);
     }
 
     if (pathname === '/api/tenant/context' && method === 'GET') {
@@ -1248,9 +1268,13 @@ const server = http.createServer(async (req, res) => {
           req
         });
       }
+      const smtpReady = getSmtpReadiness().configured;
       const resp = {
         success: true,
-        message: 'If the matching workspace user exists, a time-bound recovery token has been queued.'
+        smtpConfigured: smtpReady,
+        message: smtpReady
+          ? 'If the matching workspace user exists, a recovery email has been queued.'
+          : 'If the matching workspace user exists, a time-bound recovery token was recorded. Note: SMTP email delivery is not configured yet—contact your administrator to deliver recovery assistance.'
       };
       // Only expose reset token in isolated automated test mode, NEVER in standard runtime
       if (issued.issued && process.env.ALLOW_TEST_RESET_TOKEN === '1') {
@@ -1359,6 +1383,42 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/platform/tenants' && method === 'GET') {
       return sendJson(res, 200, { success: true, tenants: listPlatformTenants(rawDb) });
+    }
+
+    if (pathname === '/api/platform/tenants' && method === 'POST') {
+      const b = await parseBody(req);
+      let provisioned;
+      try {
+        provisioned = provisionTenant(rawDb, b);
+      } catch (provErr) {
+        return sendJson(res, 400, { success: false, error: provErr.message });
+      }
+      const { tenant, branchId, user } = provisioned;
+      logPlatformAudit(rawDb, {
+        actorUser: currentUser,
+        targetTenantId: tenant.id,
+        action: 'PLATFORM_CONTROLLED_TENANT_ONBOARD',
+        scope: 'tenant_provisioning',
+        details: { slug: tenant.slug, industry: tenant.industry_type, accountingMode: tenant.accounting_mode },
+        req
+      });
+      const tenantCtx = getTenantContext(rawDb, tenant.id, branchId);
+      return sendJson(res, 201, {
+        success: true,
+        tenant,
+        user: {
+          id: user.id,
+          tenant_id: tenant.id,
+          tenant_uuid: tenant.tenant_uuid,
+          tenant_slug: tenant.slug,
+          business_name: tenant.business_name,
+          platform_role: user.platform_role || 'none',
+          username: user.username,
+          full_name: user.full_name,
+          role: user.role
+        },
+        tenantContext: tenantCtx
+      });
     }
 
     if (/^\/api\/platform\/tenants\/\d+$/.test(pathname) && method === 'GET') {
@@ -1481,7 +1541,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/platform/billing-settings' && method === 'GET') {
       return sendJson(res, 200, {
         success: true,
-        billingConfig: getPlatformBillingConfig(rawDb),
+        billingConfig: getPlatformAdminBillingAndSecurityConfig(rawDb),
         plans: Object.values(getPlanCatalog(rawDb))
       });
     }
@@ -1490,6 +1550,28 @@ const server = http.createServer(async (req, res) => {
       const b = await parseBody(req);
       const updated = updatePlatformBillingConfig(rawDb, currentUser, b, req);
       return sendJson(res, 200, { success: true, billingConfig: updated });
+    }
+
+    if (pathname === '/api/platform/registration-settings' && method === 'GET') {
+      const cfg = getPlatformAdminBillingAndSecurityConfig(rawDb);
+      return sendJson(res, 200, {
+        success: true,
+        public_registration_enabled: Boolean(Number(cfg.public_registration_enabled) === 1),
+        updated_at: cfg.updated_at || null
+      });
+    }
+
+    if (pathname === '/api/platform/registration-settings' && method === 'PUT') {
+      const b = await parseBody(req);
+      if (b.public_registration_enabled === undefined) {
+        return sendJson(res, 400, { success: false, error: 'public_registration_enabled boolean is required.' });
+      }
+      const updated = updatePlatformBillingConfig(rawDb, currentUser, { public_registration_enabled: Boolean(b.public_registration_enabled) }, req);
+      return sendJson(res, 200, {
+        success: true,
+        public_registration_enabled: Boolean(Number(updated.public_registration_enabled) === 1),
+        updated_at: updated.updated_at || null
+      });
     }
 
     if (/^\/api\/platform\/plans\/[a-z0-9_-]+$/i.test(pathname) && method === 'PUT') {

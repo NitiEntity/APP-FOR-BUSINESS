@@ -155,9 +155,15 @@ function ensureBillingAndSecuritySchema(rawDb) {
       free_trial_enabled INTEGER NOT NULL DEFAULT 1,
       default_trial_days INTEGER NOT NULL DEFAULT 14,
       renewal_reminder_days INTEGER NOT NULL DEFAULT 5,
+      public_registration_enabled INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
   `);
+
+  const platSettingsCols = rawDb.prepare("PRAGMA table_info('saas_platform_settings')").all().map(c => c.name);
+  if (!platSettingsCols.includes('public_registration_enabled')) {
+    rawDb.exec('ALTER TABLE saas_platform_settings ADD COLUMN public_registration_enabled INTEGER NOT NULL DEFAULT 0');
+  }
 
   const insPlan = rawDb.prepare(`
     INSERT OR IGNORE INTO saas_plan_configs (
@@ -171,8 +177,8 @@ function ensureBillingAndSecuritySchema(rawDb) {
     );
   }
   rawDb.prepare(`
-    INSERT OR IGNORE INTO saas_platform_settings (id, free_trial_enabled, default_trial_days, renewal_reminder_days)
-    VALUES (1, 1, 14, 5)
+    INSERT OR IGNORE INTO saas_platform_settings (id, free_trial_enabled, default_trial_days, renewal_reminder_days, public_registration_enabled)
+    VALUES (1, 1, 14, 5, 0)
   `).run();
 }
 
@@ -192,6 +198,23 @@ function getPlatformBillingConfig(rawDb) {
   ensureBillingAndSecuritySchema(rawDb);
   return rawDb.prepare('SELECT id, free_trial_enabled, default_trial_days, renewal_reminder_days, updated_at FROM saas_platform_settings WHERE id = 1').get()
     || { id: 1, free_trial_enabled: 1, default_trial_days: 14, renewal_reminder_days: 5 };
+}
+
+function isPublicRegistrationEnabled(rawDb) {
+  try {
+    ensureBillingAndSecuritySchema(rawDb);
+    const row = rawDb.prepare('SELECT public_registration_enabled FROM saas_platform_settings WHERE id = 1').get();
+    return Boolean(row && Number(row.public_registration_enabled) === 1);
+  } catch (_) {
+    return false; // Fail-closed whenever config or column is absent
+  }
+}
+
+function getPlatformAdminBillingAndSecurityConfig(rawDb) {
+  ensureBillingAndSecuritySchema(rawDb);
+  return rawDb.prepare(
+    'SELECT id, free_trial_enabled, default_trial_days, renewal_reminder_days, public_registration_enabled, updated_at FROM saas_platform_settings WHERE id = 1'
+  ).get() || { id: 1, free_trial_enabled: 1, default_trial_days: 14, renewal_reminder_days: 5, public_registration_enabled: 0 };
 }
 
 function updatePlanConfig(rawDb, actorUser, planCode, payload = {}, req = null) {
@@ -224,25 +247,28 @@ function updatePlanConfig(rawDb, actorUser, planCode, payload = {}, req = null) 
 }
 
 function updatePlatformBillingConfig(rawDb, actorUser, payload = {}, req = null) {
-  const cur = getPlatformBillingConfig(rawDb);
+  const cur = getPlatformAdminBillingAndSecurityConfig(rawDb);
   const freeTrialEnabled = payload.free_trial_enabled !== undefined ? (payload.free_trial_enabled ? 1 : 0) : cur.free_trial_enabled;
   const defaultTrialDays = payload.default_trial_days !== undefined ? Math.max(0, Math.min(90, parseInt(payload.default_trial_days, 10) || 0)) : cur.default_trial_days;
   const reminderDays = payload.renewal_reminder_days !== undefined ? Math.max(1, Math.min(30, parseInt(payload.renewal_reminder_days, 10) || 5)) : cur.renewal_reminder_days;
+  const publicRegistrationEnabled = payload.public_registration_enabled !== undefined
+    ? (payload.public_registration_enabled ? 1 : 0)
+    : Number(cur.public_registration_enabled || 0);
 
   rawDb.prepare(`
     UPDATE saas_platform_settings
-    SET free_trial_enabled = ?, default_trial_days = ?, renewal_reminder_days = ?, updated_at = CURRENT_TIMESTAMP
+    SET free_trial_enabled = ?, default_trial_days = ?, renewal_reminder_days = ?, public_registration_enabled = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = 1
-  `).run(freeTrialEnabled, defaultTrialDays, reminderDays);
+  `).run(freeTrialEnabled, defaultTrialDays, reminderDays, publicRegistrationEnabled);
 
   logPlatformAudit(rawDb, {
     actorUser,
     action: 'UPDATE_PLATFORM_BILLING_SETTINGS',
     scope: 'subscription_billing',
-    details: { freeTrialEnabled, defaultTrialDays, reminderDays },
+    details: { freeTrialEnabled, defaultTrialDays, reminderDays, publicRegistrationEnabled },
     req
   });
-  return getPlatformBillingConfig(rawDb);
+  return getPlatformAdminBillingAndSecurityConfig(rawDb);
 }
 
 function getEffectiveSubscriptionState(rawDb, tenantId) {
@@ -597,24 +623,37 @@ function getTenantBillingSummary(rawDb, tenantId) {
   };
 }
 
+function getSmtpReadiness() {
+  return {
+    configured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
+    hostConfigured: Boolean(process.env.SMTP_HOST),
+    port: parseInt(process.env.SMTP_PORT || '587', 10) || 587,
+    fromConfigured: Boolean(process.env.SMTP_FROM)
+  };
+}
+
 function createPasswordResetToken(rawDb, { username, tenant_slug = '', ip = '127.0.0.1' }) {
   ensureBillingAndSecuritySchema(rawDb);
   const cleanUser = String(username || '').trim();
   const cleanSlug = String(tenant_slug || '').trim().toLowerCase();
   if (!cleanUser) return { issued: false };
 
-  const user = cleanSlug
-    ? rawDb.prepare(`
-        SELECT u.id, u.tenant_id, u.username, u.is_active
-        FROM users u JOIN tenants t ON u.tenant_id = t.id
-        WHERE u.username = ? AND LOWER(t.slug) = ? AND u.is_active = 1 AND t.status = 'active'
-      `).get(cleanUser, cleanSlug)
-    : rawDb.prepare(`
-        SELECT u.id, u.tenant_id, u.username, u.is_active
-        FROM users u JOIN tenants t ON u.tenant_id = t.id
-        WHERE u.username = ? AND u.is_active = 1 AND (u.platform_role = 'platform_admin' OR t.status = 'active')
-        LIMIT 1
-      `).get(cleanUser);
+  let user = null;
+  if (cleanSlug) {
+    user = rawDb.prepare(`
+      SELECT u.id, u.tenant_id, u.username, u.is_active
+      FROM users u JOIN tenants t ON u.tenant_id = t.id
+      WHERE u.username = ? AND LOWER(t.slug) = ? AND u.is_active = 1 AND (u.platform_role = 'platform_admin' OR t.status = 'active')
+    `).get(cleanUser, cleanSlug);
+  } else {
+    const matches = rawDb.prepare(`
+      SELECT u.id, u.tenant_id, u.username, u.is_active
+      FROM users u JOIN tenants t ON u.tenant_id = t.id
+      WHERE u.username = ? AND u.is_active = 1 AND (u.platform_role = 'platform_admin' OR t.status = 'active')
+      LIMIT 2
+    `).all(cleanUser);
+    if (matches.length === 1) user = matches[0];
+  }
 
   if (!user) return { issued: false };
 
@@ -664,6 +703,8 @@ module.exports = {
   ensureBillingAndSecuritySchema,
   getPlanCatalog,
   getPlatformBillingConfig,
+  isPublicRegistrationEnabled,
+  getPlatformAdminBillingAndSecurityConfig,
   updatePlanConfig,
   updatePlatformBillingConfig,
   getEffectiveSubscriptionState,
@@ -673,6 +714,7 @@ module.exports = {
   changeTenantSubscriptionPlan,
   cancelTenantSubscription,
   getTenantBillingSummary,
+  getSmtpReadiness,
   createPasswordResetToken,
   consumePasswordResetToken
 };

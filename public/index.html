@@ -80,7 +80,7 @@
       </div>
 
       <!-- Quick Billing Action Buttons -->
-      <div class="p-3 border-b border-slate-800/60 grid grid-cols-2 gap-2 shrink-0">
+      <div id="sidebar-quick-actions" data-business-only="true" class="p-3 border-b border-slate-800/60 grid grid-cols-2 gap-2 shrink-0">
         <button onclick="switchTab('sales')" class="bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white rounded-lg p-2 text-xs font-bold shadow-md shadow-indigo-500/20 flex items-center justify-center space-x-1.5 transition active:scale-95">
           <i class="ph-bold ph-plus-circle text-sm text-cyan-300"></i>
           <span class="sidebar-label">New Sale</span>
@@ -95,7 +95,7 @@
       <nav id="sidebar-nav" class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 py-3 space-y-4 text-xs font-medium overscroll-contain">
         
         <!-- Group 1: Core Accounting -->
-        <div class="space-y-0.5">
+        <div class="space-y-0.5" data-business-only="true">
           <div class="sidebar-group-title px-3 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
             Accounting &amp; Inventory
           </div>
@@ -258,7 +258,7 @@
             </div>
             <span class="text-[9px] font-bold bg-emerald-500/20 text-emerald-300 px-1 py-0.2 rounded border border-emerald-500/30 sidebar-label">Status</span>
           </button>
-          <button onclick="switchTab('settings')" id="tab-btn-settings" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
+          <button onclick="switchTab('settings')" id="tab-btn-settings" data-business-only="true" class="tab-btn w-full px-3 py-2 rounded-lg flex items-center justify-between text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 text-left transition group">
             <div class="flex items-center space-x-2.5">
               <i class="ph-bold ph-gear text-base text-slate-400"></i>
               <span class="sidebar-label" data-simple-text="Settings &amp; Plan" data-adv-text="Settings">Settings &amp; Plan</span>
@@ -290,8 +290,8 @@
         </div>
       </div>
 
-      <!-- Tally Connectivity Pill (Honest Tri-State: Connected / Disconnected / Not Yet Tested) -->
-      <div id="tally-status-pill" data-advanced-only="true" class="bg-slate-900/60 border border-slate-800 rounded-lg p-2 flex items-center justify-between text-[11px]">
+      <!-- Tally Connectivity Pill (Shown ONLY for Advanced Mode + Tally/External Sync Workspaces) -->
+      <div id="tally-status-pill" data-advanced-only="true" data-tally-indicator="true" class="bg-slate-900/60 border border-slate-800 rounded-lg p-2 flex items-center justify-between text-[11px]">
         <div class="flex items-center space-x-1.5 cursor-pointer" onclick="testTallyConnectionInteractive()" title="Click to test live connection to TallyPrime">
           <span id="tally-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
           <span id="tally-status-text" class="text-slate-300 font-mono sidebar-label">Tally: Not Tested</span>
@@ -344,7 +344,7 @@
       </div>
 
       <!-- Center: Universal Global Search Bar -->
-      <div class="hidden md:flex flex-1 max-w-md mx-4">
+      <div id="top-search-wrap" data-business-only="true" class="hidden md:flex flex-1 max-w-md mx-4">
         <div class="relative w-full">
           <span class="absolute left-3 top-2.5 text-slate-400"><i class="ph-bold ph-magnifying-glass text-sm"></i></span>
           <input type="text" id="global-search-input" oninput="handleGlobalSearchLive(this.value)" onkeydown="if(event.key==='Escape'){closeGlobalSearch();}" autocomplete="off" placeholder="Search customer, invoice, lead, service..." class="w-full text-xs pl-8 pr-14 py-2 rounded-xl bg-slate-100 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700/80 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:focus:ring-cyan-500 transition">
@@ -364,12 +364,12 @@
         </button>
         <span id="top-workspace-slug" class="hidden sm:inline-block text-[10px] font-mono px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-cyan-300 border border-indigo-200 dark:border-indigo-800/60">workspace</span>
         <select id="top-branch-switcher" onchange="switchActiveBranch(this.value)" title="Active Business Branch" class="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold hidden"></select>
-        <button onclick="syncMastersFromTally(false)" data-module="accounting_connector" data-advanced-only="true" title="Fetch new ledgers and items added in Tally Prime" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center space-x-1 transition active:scale-95">
+        <button onclick="syncMastersFromTally(false)" data-module="accounting_connector" data-advanced-only="true" data-tally-indicator="true" title="Fetch new ledgers and items added in Tally Prime" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center space-x-1 transition active:scale-95">
           <i class="ph-bold ph-arrows-clockwise text-indigo-500 dark:text-cyan-400"></i>
           <span class="hidden sm:inline">Sync Masters</span>
         </button>
 
-        <button onclick="processQueueNow()" data-module="accounting_connector" data-advanced-only="true" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 shadow-sm flex items-center space-x-1.5 transition active:scale-95">
+        <button onclick="processQueueNow()" data-module="accounting_connector" data-advanced-only="true" data-tally-indicator="true" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 shadow-sm flex items-center space-x-1.5 transition active:scale-95">
           <i class="ph-bold ph-arrows-merge text-sm"></i>
           <span>Sync Tally</span>
         </button>
@@ -422,71 +422,94 @@
             <div id="simple-sales-month" class="text-2xl font-black text-slate-900 dark:text-white mt-1.5">₹0.00</div>
             <div class="text-[11px] text-slate-500 mt-1">Total bills this month</div>
           </div>
-          <button type="button" onclick="switchTab('khata')" class="text-left bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-amber-200 dark:border-amber-900/60 shadow-sm hover:border-amber-400 transition">
+          <button type="button" onclick="openSimpleSection('customers')" class="text-left bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-amber-200 dark:border-amber-900/60 shadow-sm hover:border-amber-400 transition">
             <div class="text-xs font-bold text-amber-700 dark:text-amber-400">Money customers owe you</div>
             <div id="simple-customers-owe" class="text-2xl font-black text-slate-900 dark:text-white mt-1.5">₹0.00</div>
             <div class="text-[11px] text-slate-500 mt-1">Click to collect payments</div>
           </button>
-          <button type="button" onclick="switchTab('purchases')" class="text-left bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm hover:border-indigo-400 transition">
+          <button type="button" onclick="openSimpleSection('suppliers')" class="text-left bg-white dark:bg-[#131c31] p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm hover:border-indigo-400 transition">
             <div class="text-xs font-bold text-slate-700 dark:text-slate-300">Money you need to pay</div>
             <div id="simple-bills-to-pay" class="text-2xl font-black text-slate-900 dark:text-white mt-1.5">₹0.00</div>
             <div class="text-[11px] text-slate-500 mt-1">Bills due to suppliers</div>
           </button>
         </div>
 
-        <!-- 10 Large Touch-Friendly Main Buttons -->
-        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-          <button type="button" onclick="openSimpleWizard('sale')" class="p-5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-md flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+        <!-- Touch-Friendly Main Action Buttons -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+          <button type="button" id="btn-simple-new-sale" onclick="openSimpleWizard('sale')" class="p-5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-md flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
             <i class="ph-bold ph-plus-circle text-3xl text-cyan-200"></i>
             <span class="text-sm sm:text-base font-extrabold">New Sale</span>
             <span class="text-[11px] text-indigo-100">Make a bill for a customer</span>
           </button>
-          <button type="button" onclick="openSimpleWizard('money_in')" class="p-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-md flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+          <button type="button" id="btn-simple-money-in" onclick="openSimpleWizard('money_in')" class="p-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-md flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
             <i class="ph-bold ph-arrow-down-left text-3xl text-emerald-100"></i>
             <span class="text-sm sm:text-base font-extrabold">Add Money Received</span>
             <span class="text-[11px] text-emerald-100">Cash or online payment in</span>
           </button>
-          <button type="button" onclick="openSimpleWizard('expense')" class="p-5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white shadow-md flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+          <button type="button" id="btn-simple-money-out" onclick="openSimpleWizard('expense')" class="p-5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white shadow-md flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
             <i class="ph-bold ph-arrow-up-right text-3xl text-rose-100"></i>
             <span class="text-sm sm:text-base font-extrabold">Add Money Spent</span>
             <span class="text-[11px] text-rose-100">Record rent, bills or expenses</span>
           </button>
-          <button type="button" onclick="openSimpleCustomerAction()" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-sky-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+          <button type="button" id="btn-simple-my-customers" onclick="openSimpleSection('customers')" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-sky-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
             <i class="ph-bold ph-users text-3xl text-sky-500"></i>
             <span class="text-sm sm:text-base font-extrabold">My Customers</span>
             <span class="text-[11px] text-slate-500">Add or view your customers</span>
           </button>
-          <button type="button" onclick="switchTab('items')" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-emerald-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+          <button type="button" id="btn-simple-my-suppliers" onclick="openSimpleSection('suppliers')" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-orange-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+            <i class="ph-bold ph-storefront text-3xl text-orange-500"></i>
+            <span class="text-sm sm:text-base font-extrabold">My Suppliers</span>
+            <span class="text-[11px] text-slate-500">People you buy stock from</span>
+          </button>
+          <button type="button" id="btn-simple-my-products" onclick="openSimpleSection('products')" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-emerald-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
             <i class="ph-bold ph-tag text-3xl text-emerald-500"></i>
             <span class="text-sm sm:text-base font-extrabold">My Products</span>
             <span class="text-[11px] text-slate-500">Things or services you sell</span>
           </button>
-          <button type="button" onclick="openSimpleStockView()" id="btn-simple-my-stock" data-module="inventory_stock" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-amber-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+          <button type="button" id="btn-simple-my-stock" onclick="openSimpleSection('stock')" data-module="inventory_stock" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-amber-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
             <i class="ph-bold ph-package text-3xl text-amber-500"></i>
             <span class="text-sm sm:text-base font-extrabold">My Stock</span>
             <span class="text-[11px] text-slate-500">Check how many items remain</span>
           </button>
-          <button type="button" onclick="switchTab('sales')" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-indigo-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+          <button type="button" id="btn-simple-my-bills" onclick="openSimpleSection('bills')" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-indigo-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
             <i class="ph-bold ph-files text-3xl text-indigo-500"></i>
             <span class="text-sm sm:text-base font-extrabold">My Bills</span>
             <span class="text-[11px] text-slate-500">See and print past bills</span>
           </button>
-          <button type="button" onclick="openSimpleReports()" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-violet-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+          <button type="button" id="btn-simple-my-reports" onclick="openSimpleSection('reports')" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-violet-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
             <i class="ph-bold ph-chart-bar text-3xl text-violet-500"></i>
             <span class="text-sm sm:text-base font-extrabold">My Reports</span>
             <span class="text-[11px] text-slate-500">See sales, cash &amp; profit</span>
           </button>
-          <button type="button" onclick="openSimpleGst()" id="btn-simple-my-gst" data-module="gst_compliance" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-teal-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+          <button type="button" id="btn-simple-my-gst" onclick="openSimpleSection('gst')" data-module="gst_compliance" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-teal-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
             <i class="ph-bold ph-percent text-3xl text-teal-500"></i>
             <span class="text-sm sm:text-base font-extrabold">My GST</span>
             <span class="text-[11px] text-slate-500">Easy tax summary &amp; export</span>
           </button>
-          <button type="button" onclick="openSimpleHelpModal()" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-cyan-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
+          <button type="button" id="btn-simple-get-help" onclick="openSimpleHelpModal()" class="p-5 rounded-2xl bg-white dark:bg-[#131c31] hover:border-cyan-400 border-2 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white shadow-sm flex flex-col items-center justify-center text-center space-y-2.5 transition active:scale-95 min-h-[120px]">
             <i class="ph-bold ph-lifebuoy text-3xl text-cyan-500"></i>
             <span class="text-sm sm:text-base font-extrabold">Get Help</span>
             <span class="text-[11px] text-slate-500">Simple step-by-step guide</span>
           </button>
         </div>
+      </div>
+
+      <!-- DEDICATED SIMPLE MODE SUB-SCREENS (NO LEGACY ADVANCED CONFUSION) -->
+      <div id="simple-dedicated-view" class="hidden space-y-5">
+        <div class="bg-white dark:bg-[#131c31] rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <button type="button" id="btn-simple-back-home" onclick="closeSimpleSection()" class="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white font-bold text-sm flex items-center gap-1.5 transition">
+              <i class="ph-bold ph-arrow-left"></i>
+              <span>Back to My Business</span>
+            </button>
+            <div>
+              <h2 id="simple-sec-title" class="text-xl font-extrabold text-slate-900 dark:text-white">Section</h2>
+              <p id="simple-sec-subtitle" class="text-xs text-slate-500">Easy everyday screen</p>
+            </div>
+          </div>
+          <div id="simple-sec-actions" class="flex flex-wrap items-center gap-2"></div>
+        </div>
+        <div id="simple-sec-body" class="space-y-4"></div>
       </div>
 
       <!-- ============================================================ -->
@@ -575,8 +598,28 @@
           </div>
         </div>
 
-        <!-- Tally Synchronization Health & Actions (6 cols) -->
-        <div class="lg:col-span-6 bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
+        <!-- Built-In Accounting Engine Card (Shown in Advanced View when workspace uses Built-In Accounting) -->
+        <div id="adv-builtin-accounting-card" class="lg:col-span-6 bg-white dark:bg-[#131c31] rounded-xl shadow-sm border border-emerald-200 dark:border-emerald-900/60 p-5 space-y-4 hidden">
+          <div class="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div>
+              <h4 class="font-bold text-slate-800 dark:text-white text-sm flex items-center space-x-1.5">
+                <i class="ph-bold ph-books text-emerald-600"></i>
+                <span>Built-In Double-Entry Accounting Engine</span>
+              </h4>
+              <p class="text-xs text-slate-500">Standalone isolated GST &amp; ledger mode (External sync disabled)</p>
+            </div>
+            <span class="px-2.5 py-0.5 rounded text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">Active Native</span>
+          </div>
+          <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            Every sale, purchase, expense, receipt, and credit/debit note posts automatically in balanced double-entry format inside this tenant workspace. External connectors (TallyPrime, Zoho Books, etc.) remain disconnected until enabled in a future phase.
+          </p>
+          <div class="flex flex-wrap justify-end gap-2 pt-1">
+            <button type="button" onclick="switchTab('daybook')" class="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 rounded-lg font-bold">Open Ledger &amp; Trial Balance</button>
+          </div>
+        </div>
+
+        <!-- Tally Synchronization Health & Actions (6 cols — Hidden automatically for Built-In workspaces) -->
+        <div id="adv-tally-health-card" data-tally-indicator="true" class="lg:col-span-6 bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
           <div class="flex justify-between items-center border-b border-slate-100 pb-3">
             <div>
               <h4 class="font-bold text-slate-800 text-sm flex items-center space-x-1.5">
@@ -4867,6 +4910,143 @@
           </div>
         </div>
 
+        <!-- Platform Controls Grid: Policy, Registration Toggle & Restore Drill -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <!-- Onboarding, Trial & Public Registration Policy -->
+          <form id="plat-policy-form" onsubmit="savePlatformPolicyUi(event)" class="lg:col-span-6 p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+            <div class="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
+              <h3 class="font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
+                <i class="ph-bold ph-sliders text-purple-500"></i>
+                <span>Registration, Free Trial &amp; Security Policy</span>
+              </h3>
+              <span id="plat-pub-reg-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">Public Signup: Disabled</span>
+            </div>
+            <label class="flex items-start gap-2.5 p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 cursor-pointer">
+              <input type="checkbox" id="plat-pub-reg-toggle" class="mt-0.5 w-4 h-4 accent-purple-600">
+              <div>
+                <div class="font-bold text-slate-800 dark:text-slate-200">Allow Public Self-Registration</div>
+                <div class="text-[11px] text-slate-500">Keep unchecked while developing core modules. When disabled, only Platform Admin can create new business workspaces below.</div>
+              </div>
+            </label>
+            <label class="flex items-center justify-between p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 cursor-pointer">
+              <span class="font-bold text-slate-800 dark:text-slate-200">Enable Free Trial for New Customer Workspaces</span>
+              <input type="checkbox" id="plat-trial-enabled" class="w-4 h-4 accent-purple-600" checked>
+            </label>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">Default Trial Days</label>
+                <input type="number" id="plat-trial-days" min="0" max="90" value="14" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold">
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">Renewal Reminder (Days Before)</label>
+                <input type="number" id="plat-reminder-days" min="1" max="30" value="5" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-bold">
+              </div>
+            </div>
+            <div class="flex items-center justify-between pt-1">
+              <span id="plat-smtp-readiness-badge" class="text-[11px] font-mono text-slate-500">SMTP: Checking...</span>
+              <button type="submit" id="btn-plat-save-policy" class="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-bold">Save Platform Policy</button>
+            </div>
+          </form>
+
+          <!-- Database Backup & Isolated Restore Verification -->
+          <div class="lg:col-span-6 p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+            <div class="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
+              <h3 class="font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
+                <i class="ph-bold ph-database text-emerald-500"></i>
+                <span>Backup Snapshots &amp; Isolated Restore Drill</span>
+              </h3>
+              <span class="text-[10px] font-mono text-slate-400">Non-Destructive Probe</span>
+            </div>
+            <p class="text-[11px] text-slate-500">Test any local database snapshot in an isolated temporary probe (`PRAGMA integrity_check`, foreign keys, and double-entry balance) without affecting the live database or viewing tenant financials.</p>
+            <div class="flex flex-wrap gap-2">
+              <select id="plat-backup-select" class="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-[11px]">
+                <option value="">Latest verified snapshot</option>
+              </select>
+              <button type="button" id="btn-plat-verify-restore" onclick="runPlatformRestoreDrillUi()" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Verify Restore Drill</button>
+            </div>
+            <pre id="plat-restore-result" class="hidden p-3 rounded-lg bg-slate-950 text-emerald-300 text-[11px] font-mono overflow-x-auto max-h-36"></pre>
+          </div>
+        </div>
+
+        <!-- Monthly & Yearly Subscription Plan Pricing Editor -->
+        <div class="space-y-2">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">Subscription Plan Pricing &amp; Seat/Branch Limits (INR, Excl. 18% GST)</h3>
+          <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 uppercase text-[10px]">
+                <tr>
+                  <th class="px-3 py-2">Plan Code</th>
+                  <th class="px-3 py-2">Display Name</th>
+                  <th class="px-3 py-2">Monthly (INR)</th>
+                  <th class="px-3 py-2">Annual (INR)</th>
+                  <th class="px-3 py-2">Max Users</th>
+                  <th class="px-3 py-2">Max Branches</th>
+                  <th class="px-3 py-2">Trial Days</th>
+                  <th class="px-3 py-2 text-right">Update</th>
+                </tr>
+              </thead>
+              <tbody id="platform-plans-tbody" class="divide-y divide-slate-100 dark:divide-slate-800">
+                <tr><td colspan="8" class="px-3 py-3 text-center text-slate-400">Loading plans...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Controlled Pilot Business Onboarding (Admin Only) -->
+        <form id="plat-onboard-form" onsubmit="createControlledTenantUi(event)" class="p-4 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-900/60 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200/70 dark:border-indigo-900/60 pb-2">
+            <div>
+              <h3 class="font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
+                <i class="ph-bold ph-buildings text-indigo-500"></i>
+                <span>Controlled Pilot Business Onboarding (Platform Admin Only)</span>
+              </h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Provision an isolated business tenant while public self-registration remains disabled. Standard trial/paid rules apply (never grants Lifetime Free).</p>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label class="block text-[11px] font-bold mb-1">Business Name *</label>
+              <input id="plat-ob-biz" type="text" required placeholder="e.g., Sunrise Pharmacy" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold mb-1">Admin Full Name *</label>
+              <input id="plat-ob-name" type="text" required placeholder="Owner full name" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold mb-1">Login Username *</label>
+              <input id="plat-ob-user" type="text" required placeholder="3-32 chars" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono">
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold mb-1">Initial Password * (Min 8 chars)</label>
+              <input id="plat-ob-pass" type="password" required minlength="8" autocomplete="new-password" placeholder="Strong initial password" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold mb-1">Business Category</label>
+              <select id="plat-ob-industry" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"></select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold mb-1">State</label>
+              <input id="plat-ob-state" type="text" value="Assam" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold mb-1">GST Regime</label>
+              <select id="plat-ob-gst-regime" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                <option value="regular_gst">Regular GST</option>
+                <option value="composition">Composition</option>
+                <option value="unregistered">Unregistered</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold mb-1">GSTIN (Optional)</label>
+              <input id="plat-ob-gstin" type="text" maxlength="15" placeholder="15-char GSTIN" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono uppercase">
+            </div>
+          </div>
+          <div class="flex items-center justify-between pt-1">
+            <span id="plat-ob-status" class="text-[11px] font-semibold text-indigo-700 dark:text-cyan-300"></span>
+            <button type="submit" id="btn-plat-create-tenant" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Provision Pilot Workspace</button>
+          </div>
+        </form>
+
         <!-- Tenant Registry & Subscriptions -->
         <div class="space-y-2">
           <h3 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">Registered Business Workspaces (Non-Financial Metadata)</h3>
@@ -7888,6 +8068,55 @@
           <i class="ph-bold ph-sign-in"></i>
           <span>Sign In Securely</span>
         </button>
+        <div class="pt-1 flex items-center justify-between text-xs">
+          <button type="button" id="btn-open-forgot-password" onclick="showAuthGate('forgot')" class="text-indigo-600 dark:text-cyan-400 hover:underline font-semibold">Forgot password?</button>
+          <button type="button" id="btn-open-reset-token" onclick="showAuthGate('reset')" class="text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 font-semibold">Have a reset token?</button>
+        </div>
+      </form>
+
+      <!-- Mode B2: Forgot Password Request -->
+      <form id="auth-forgot-panel" onsubmit="handleForgotPasswordUi(event)" class="p-6 space-y-4 hidden">
+        <div id="auth-forgot-msg" class="hidden p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold"></div>
+        <div id="auth-forgot-error" class="hidden p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold"></div>
+        <p class="text-xs text-slate-500 dark:text-slate-400">Enter your username (and workspace slug if multiple businesses share the same username) to generate an expiring single-use reset request.</p>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Workspace Slug (Optional)</label>
+          <input type="text" id="forgot-tenant-slug" placeholder="e.g., my-business-slug" class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono">
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Username *</label>
+          <input type="text" id="forgot-username" required autocomplete="username" placeholder="Enter your login username" class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
+        </div>
+        <button type="submit" id="btn-forgot-submit" class="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm rounded-xl transition">Request Password Reset</button>
+        <div class="pt-1 flex items-center justify-between text-xs">
+          <button type="button" onclick="showAuthGate('login')" class="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 font-semibold">&larr; Back to Sign In</button>
+          <button type="button" onclick="showAuthGate('reset')" class="text-indigo-600 dark:text-cyan-400 hover:underline font-semibold">Enter Reset Token &rarr;</button>
+        </div>
+      </form>
+
+      <!-- Mode B3: Reset Password Using Token -->
+      <form id="auth-reset-panel" onsubmit="handleResetPasswordUi(event)" class="p-6 space-y-4 hidden">
+        <div id="auth-reset-error" class="hidden p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold"></div>
+        <div id="auth-reset-msg" class="hidden p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold"></div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Single-Use Reset Token *</label>
+          <input type="text" id="reset-token-input" required autocomplete="off" placeholder="Paste your prt_... token" class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono">
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">New Strong Password *</label>
+            <input type="password" id="reset-new-pwd" required minlength="8" autocomplete="new-password" class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Confirm Password *</label>
+            <input type="password" id="reset-confirm-pwd" required minlength="8" autocomplete="new-password" class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
+          </div>
+        </div>
+        <button type="submit" id="btn-reset-submit" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl transition">Reset Password &amp; Continue</button>
+        <div class="pt-1 flex items-center justify-between text-xs">
+          <button type="button" onclick="showAuthGate('login')" class="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 font-semibold">&larr; Back to Sign In</button>
+          <button type="button" onclick="showAuthGate('forgot')" class="text-indigo-600 dark:text-cyan-400 hover:underline font-semibold">Request another token</button>
+        </div>
       </form>
 
       <!-- Mode B: Mandatory Password Rotation -->
