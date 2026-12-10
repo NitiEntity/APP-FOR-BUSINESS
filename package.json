@@ -11,6 +11,7 @@
   "devDependencies": {},
   "scripts": {
     "start": "node server.js",
+    "test": "node tests/run_all.js",
     "backup": "node backup_db.js",
     "create-platform-admin": "node scripts/create_platform_admin.js",
     "tally-connector": "node tallyConnectorService.js",

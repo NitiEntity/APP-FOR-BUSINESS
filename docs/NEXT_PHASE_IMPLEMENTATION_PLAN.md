@@ -1,6 +1,6 @@
 # NEXT PHASE IMPLEMENTATION PLAN — PHASE 1: CORE PLATFORM LOCK, PLATFORM ADMIN CONSOLE & AUTH HYGIENE
 
-**Selected Highest-Priority Phase:** **Phase 1 (Core Platform & Security)**  
+**Selected Highest-Priority Phase:** **Phase 1 (Core Platform & Security)**
 **Why Now:** First-Owner (`NitiEntity` / `NITI ENTITY`) setup just succeeded, and **public registration must remain disabled** while the core product is developed and tested privately. Inspecting live code revealed that unauthenticated `/` still defaults to `"Create Business Workspace"` (`needsBootstrap: true`), `POST /api/tenants/register` is open to the public, Platform Admin lacks UI controls for plan pricing/trial/registration toggles/restore drills, Forgot/Reset Password has no UI, and active test suites are scattered outside a versioned `tests/` runner.
 
 ---

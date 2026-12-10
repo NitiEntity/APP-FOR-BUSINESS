@@ -1,7 +1,7 @@
 # PHASE 1A — REGISTRATION SECURITY & LOGIN FLOW REPORT
 
-**Branch:** `stabilization/phase1-forensic-audit`  
-**Pre-Edit Recoverable Backup:** `backups/source_phase1A_20261209/` (`auth.js.bak`, `saasBilling.js.bak`, `server.js.bak`, `public/app.js.bak`, `portal_accounting_pre_phase1A.db` — SHA-256 verified, `snapshotIntegrity = ok`)  
+**Branch:** `stabilization/phase1-forensic-audit`
+**Pre-Edit Recoverable Backup:** `backups/source_phase1A_20261209/` (`auth.js.bak`, `saasBilling.js.bak`, `server.js.bak`, `public/app.js.bak`, `portal_accounting_pre_phase1A.db` — SHA-256 verified, `snapshotIntegrity = ok`)
 **Safety Compliance:** Live `portal_accounting.db` accounts (`NitiEntity` id=1, `NitiEntity_biz` id=2, `NITI ENTITY` tenant_id=2), Lifetime Free entitlement, passwords, GST config, payment lock (`LIVE_PAYMENTS_ENABLED=false`), and TallyPrime disconnect state were completely preserved. Public registration remains **disabled (`public_registration_enabled = 0`)**.
 
 ---

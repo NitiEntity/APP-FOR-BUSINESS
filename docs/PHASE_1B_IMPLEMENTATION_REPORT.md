@@ -1,7 +1,7 @@
 # PHASE 1B — PLATFORM ADMIN CONSOLE & USER EXPERIENCE REPORT
 
-**Branch:** `stabilization/phase1-forensic-audit`  
-**Pre-Phase 1B Backup:** `backups/source_phase1B_20261209/` (`server.js.bak`, `saasBilling.js.bak`, `public/index.html.bak`, `public/app.js.bak`, `portal_accounting_pre_phase1B.db` — `integrity = ok`)  
+**Branch:** `stabilization/phase1-forensic-audit`
+**Pre-Phase 1B Backup:** `backups/source_phase1B_20261209/` (`server.js.bak`, `saasBilling.js.bak`, `public/index.html.bak`, `public/app.js.bak`, `portal_accounting_pre_phase1B.db` — `integrity = ok`)
 **Safety Compliance:** Live `portal_accounting.db` (`NitiEntity` id=1, `NitiEntity_biz` id=2, `NITI ENTITY` tenant_id=2 `lifetime_free`), `.owner_bootstrap_token` absent, `public_registration_enabled = 0`, `LIVE_PAYMENTS_ENABLED=false`, and TallyPrime disconnected state remain strictly preserved.
 
 ---
