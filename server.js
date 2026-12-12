@@ -2378,74 +2378,97 @@ const server = http.createServer(async (req, res) => {
       const customerName = b.customer_name || settings.default_customer || 'Walk in Customer';
       const customerPhone = b.customer_phone || '';
       const customerGstin = b.customer_gstin || '';
-      const customerState = b.customer_state || settings.state_name || 'Assam';
-      const isInterstate = b.is_interstate ? 1 : 0;
+      const businessState = settings.state_name || 'Assam';
+      const customerState = b.customer_state || businessState;
+      const pricingTypeInput = String(b.pricing_type || '').toLowerCase() === 'exclusive' ? 'exclusive' : 'inclusive';
       const paymentMode = b.payment_mode || 'Cash';
       const bankAccount = b.bank_account || settings.bank_ledger || 'Bank of Baroda';
-      const notes = b.notes || (isDemo ? 'Demo / Test Transaction' : '');
+      let notes = b.notes || (isDemo ? 'Demo / Test Transaction' : '');
 
       const items = b.items || [];
       if (items.length === 0) {
         return sendJson(res, 400, { success: false, error: 'At least one service line item is required' });
       }
 
+      const taxRegime = String(currentUser.tax_regime || '').trim().toLowerCase();
+      const isTaxExemptRegime = taxRegime === 'composition' || taxRegime === 'unregistered';
+
+      let isInterstate = 0;
+      let pricingType = pricingTypeInput;
       let taxableSum = 0;
       let cgstSum = 0;
       let sgstSum = 0;
       let igstSum = 0;
-      let grossSum = 0;
+      let roundOff = 0;
+      let roundedTotal = 0;
+      let calculatedItems = [];
 
-      for (const item of items) {
-        const grossRate = parseFloat(item.gross_rate) || 0;
-        const qty = parseFloat(item.quantity) || 1;
-        const lineGross = grossRate * qty;
-        const gstRate = parseFloat(item.gst_rate) || 18.0;
+      if (isTaxExemptRegime) {
+        const cleanBizState = String(businessState || '').trim().toLowerCase();
+        const cleanCustState = String(customerState || '').trim().toLowerCase();
+        isInterstate = (cleanBizState !== '' && cleanCustState !== '' && cleanBizState !== cleanCustState) ? 1 : 0;
 
-        // Reverse GST calculation for inclusive pricing
-        let lineTaxable, lineCgst, lineSgst, lineIgst;
-        if (gstRate === 0) {
-          lineTaxable = lineGross;
-          lineCgst = 0;
-          lineSgst = 0;
-          lineIgst = 0;
-        } else {
-          lineTaxable = lineGross / (1 + gstRate / 100);
-          const totalTax = lineGross - lineTaxable;
-          if (isInterstate) {
-            lineCgst = 0;
-            lineSgst = 0;
-            lineIgst = totalTax;
-          } else {
-            lineCgst = totalTax / 2;
-            lineSgst = totalTax / 2;
-            lineIgst = 0;
-          }
+        let grossSum = 0;
+        calculatedItems = items.map(item => {
+          const qty = Math.max(0.001, parseFloat(item.quantity) || 1);
+          const unitRate = Math.max(0, parseFloat(item.rate !== undefined ? item.rate : (item.gross_rate || item.selling_price || item.default_gross_price || 0)));
+          const lineGross = round2(qty * unitRate);
+          grossSum = round2(grossSum + lineGross);
+          return {
+            quantity: qty,
+            rate: unitRate,
+            gst_rate: 0,
+            taxable_amount: lineGross,
+            cgst_amount: 0,
+            sgst_amount: 0,
+            igst_amount: 0,
+            total_amount: lineGross
+          };
+        });
+
+        taxableSum = grossSum;
+        cgstSum = 0;
+        sgstSum = 0;
+        igstSum = 0;
+        roundedTotal = Math.round(grossSum);
+        roundOff = round2(roundedTotal - grossSum);
+        if (!String(notes || '').trim()) {
+          notes = taxRegime === 'composition'
+            ? '[Composition Scheme — no GST charged]'
+            : '[Unregistered — no GST charged]';
         }
-
-        taxableSum += lineTaxable;
-        cgstSum += lineCgst;
-        sgstSum += lineSgst;
-        igstSum += lineIgst;
-        grossSum += lineGross;
+      } else {
+        const gstCalc = calculateGst({
+          items,
+          overallDiscount: 0,
+          pricingType: pricingTypeInput,
+          customerState,
+          businessState
+        });
+        isInterstate = gstCalc.isInterstate ? 1 : 0;
+        pricingType = gstCalc.pricingType;
+        taxableSum = gstCalc.taxableAmount;
+        cgstSum = gstCalc.cgstAmount;
+        sgstSum = gstCalc.sgstAmount;
+        igstSum = gstCalc.igstAmount;
+        roundOff = gstCalc.roundOff;
+        roundedTotal = gstCalc.grandTotal;
+        calculatedItems = gstCalc.items;
       }
 
-      const calculatedGross = taxableSum + cgstSum + sgstSum + igstSum;
-      const roundedTotal = Math.round(calculatedGross);
-      const roundOff = parseFloat((roundedTotal - calculatedGross).toFixed(2));
-
-      // Insert Sale with explicit is_demo flag & tally_sync_mode
+      // Insert Sale with explicit pricing_type, server-derived is_interstate, is_demo flag & tally_sync_mode
       const insertSaleStmt = db.prepare(`
         INSERT INTO sales (
           invoice_no, invoice_date, customer_name, customer_phone, customer_gstin,
           customer_state, is_interstate, pricing_type, taxable_amount, cgst_amount,
           sgst_amount, igst_amount, round_off, total_amount, payment_mode, bank_account, notes,
           is_demo, tally_sync_mode
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'inclusive', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'not_synced')
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'not_synced')
       `);
 
       const saleResult = insertSaleStmt.run(
         invoiceNo, invoiceDate, customerName, customerPhone, customerGstin,
-        customerState, isInterstate, taxableSum, cgstSum, sgstSum, igstSum,
+        customerState, isInterstate, pricingType, taxableSum, cgstSum, sgstSum, igstSum,
         roundOff, roundedTotal, paymentMode, bankAccount, notes,
         isDemo
       );
@@ -2461,17 +2484,19 @@ const server = http.createServer(async (req, res) => {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
-      for (const item of items) {
-        const grossRate = parseFloat(item.gross_rate) || 0;
-        const qty = parseFloat(item.quantity) || 1;
-        const lineGross = grossRate * qty;
-        const gstRate = parseFloat(item.gst_rate) || 18.0;
-        const lineTaxable = gstRate === 0 ? lineGross : lineGross / (1 + gstRate / 100);
-        const totalTax = lineGross - lineTaxable;
-        const lineCgst = isInterstate ? 0 : totalTax / 2;
-        const lineSgst = isInterstate ? 0 : totalTax / 2;
-        const lineIgst = isInterstate ? totalTax : 0;
-        
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const calcItem = calculatedItems[i];
+        const qty = calcItem.quantity;
+        const unitRate = calcItem.rate;
+        const gstRate = calcItem.gst_rate;
+        const lineTaxable = calcItem.taxable_amount;
+        const lineCgst = calcItem.cgst_amount;
+        const lineSgst = calcItem.sgst_amount;
+        const lineIgst = calcItem.igst_amount;
+        const lineTotal = calcItem.total_amount;
+        const taxableRate = round2(lineTaxable / qty);
+
         let itemType = item.item_type;
         let itemUnit = item.unit || 'Pcs';
 
@@ -2491,7 +2516,7 @@ const server = http.createServer(async (req, res) => {
 
         insertItemStmt.run(
           saleId, item.service_id || null, item.service_name, item.sac_code || (itemType === 'good' ? '9608' : '998599'),
-          qty, grossRate, gstRate, lineTaxable / qty, lineTaxable, lineCgst, lineSgst, lineIgst, lineGross,
+          qty, unitRate, gstRate, taxableRate, lineTaxable, lineCgst, lineSgst, lineIgst, lineTotal,
           itemType, itemUnit
         );
 
