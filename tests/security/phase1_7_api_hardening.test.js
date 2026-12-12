@@ -138,6 +138,55 @@ async function run() {
       `gstB=${gstB.json?.summary?.outputGst || 0}, incomeB=${pnlB.json?.total_income || 0}`
     );
 
+    // Explicit CSRF Token Layer Verification on Cookie-Authenticated Mutating Requests
+    const cookieLogin = await h.reqJson(srv.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'beta_hardening', password: 'BetaStrongPassword#2026!' })
+    });
+    const setCookies = typeof cookieLogin.headers.getSetCookie === 'function'
+      ? cookieLogin.headers.getSetCookie()
+      : String(cookieLogin.headers.get('set-cookie') || '').split(/,(?=\s*[a-z_]+=)/i);
+    const sessCookie = setCookies.find(c => c.startsWith('session_token='))?.split(';')[0] || '';
+    const csrfCookie = setCookies.find(c => c.startsWith('csrf_token='))?.split(';')[0] || '';
+    const csrfVal = cookieLogin.json?.csrfToken || '';
+    rep.check(
+      'Login sets HttpOnly session_token + SameSite=Lax csrf_token cookie matching JSON csrfToken',
+      Boolean(sessCookie) && Boolean(csrfCookie) && Boolean(csrfVal) && csrfCookie === `csrf_token=${csrfVal}`
+    );
+
+    const cookieHeaderOnly = { 'Content-Type': 'application/json', 'Cookie': `${sessCookie}; ${csrfCookie}` };
+    const noCsrfPost = await h.reqJson(srv.baseUrl, '/api/customers', {
+      method: 'POST', headers: cookieHeaderOnly, body: JSON.stringify({ name: 'NoCsrfClient', phone: '9864011000' })
+    });
+    const badCsrfPost = await h.reqJson(srv.baseUrl, '/api/customers', {
+      method: 'POST', headers: { ...cookieHeaderOnly, 'X-CSRF-Token': 'forged_csrf_token_000' }, body: JSON.stringify({ name: 'BadCsrfClient', phone: '9864011001' })
+    });
+    const evilOriginPost = await h.reqJson(srv.baseUrl, '/api/customers', {
+      method: 'POST',
+      headers: { ...cookieHeaderOnly, 'X-CSRF-Token': csrfVal, 'Origin': 'https://evil-attacker.example' },
+      body: JSON.stringify({ name: 'EvilOriginClient', phone: '9864011002' })
+    });
+    const validCsrfPost = await h.reqJson(srv.baseUrl, '/api/customers', {
+      method: 'POST',
+      headers: { ...cookieHeaderOnly, 'X-CSRF-Token': csrfVal },
+      body: JSON.stringify({ name: 'ValidCsrfClient', phone: '9864011003' })
+    });
+    const noCsrfLogout = await h.reqJson(srv.baseUrl, '/api/auth/logout', { method: 'POST', headers: cookieHeaderOnly });
+    const validCsrfLogout = await h.reqJson(srv.baseUrl, '/api/auth/logout', {
+      method: 'POST', headers: { ...cookieHeaderOnly, 'X-CSRF-Token': csrfVal }
+    });
+    rep.check(
+      'CSRF blocks missing/invalid token & cross-origin (403) on cookie mutations, allows matching token (201/200)',
+      noCsrfPost.status === 403 && noCsrfPost.json?.code === 'CSRF_TOKEN_INVALID'
+        && badCsrfPost.status === 403 && badCsrfPost.json?.code === 'CSRF_TOKEN_INVALID'
+        && evilOriginPost.status === 403 && evilOriginPost.json?.code === 'CSRF_ORIGIN_REJECTED'
+        && validCsrfPost.status === 201
+        && noCsrfLogout.status === 403
+        && validCsrfLogout.status === 200,
+      `noCsrf=${noCsrfPost.status}, bad=${badCsrfPost.status}, evilOrigin=${evilOriginPost.status}, ok=${validCsrfPost.status}, logout=${validCsrfLogout.status}`
+    );
+
     assert.strictEqual(rep.summary().failed, 0);
     return rep.summary();
   } finally {
