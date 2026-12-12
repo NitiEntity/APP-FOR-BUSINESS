@@ -303,20 +303,8 @@ function appendSetCookie(res, cookie) {
   }
 }
 
-function deriveCsrfToken(masterKeyHex, sessionToken) {
-  if (!masterKeyHex || !sessionToken) return '';
-  const key = /^[0-9a-f]{64}$/i.test(String(masterKeyHex))
-    ? Buffer.from(String(masterKeyHex), 'hex')
-    : String(masterKeyHex);
-  return crypto.createHmac('sha256', key).update(`csrf:${String(sessionToken)}`).digest('hex');
-}
-
-function verifyCsrfToken(providedToken, expectedToken) {
-  if (!providedToken || !expectedToken) return false;
-  const aBuf = Buffer.from(String(providedToken).trim(), 'utf8');
-  const bBuf = Buffer.from(String(expectedToken).trim(), 'utf8');
-  if (aBuf.length === 0 || aBuf.length !== bBuf.length) return false;
-  return crypto.timingSafeEqual(aBuf, bBuf);
+function generateCsrfToken() {
+  return generateToken();
 }
 
 function setSessionCookie(res, token, maxAgeSeconds = 7 * 24 * 60 * 60, req = null) {
@@ -329,15 +317,26 @@ function clearSessionCookie(res, req = null) {
   appendSetCookie(res, `session_token=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureAttr}`);
 }
 
-function setCsrfCookie(res, csrfToken, maxAgeSeconds = 7 * 24 * 60 * 60, req = null) {
-  if (!csrfToken) return;
+function setCsrfCookie(res, token, maxAgeSeconds = 7 * 24 * 60 * 60, req = null) {
+  if (!token) return;
   const secureAttr = isSecureRequest(req) ? '; Secure' : '';
-  appendSetCookie(res, `csrf_token=${csrfToken}; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secureAttr}`);
+  appendSetCookie(res, `csrf_token=${token}; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secureAttr}`);
 }
 
 function clearCsrfCookie(res, req = null) {
   const secureAttr = isSecureRequest(req) ? '; Secure' : '';
   appendSetCookie(res, `csrf_token=; SameSite=Lax; Path=/; Max-Age=0${secureAttr}`);
+}
+
+function validateCsrf(req) {
+  const cookies = parseCookies(req);
+  const cookieToken = String(cookies.csrf_token || '').trim();
+  const headerToken = String(req?.headers?.['x-csrf-token'] || '').trim();
+  if (!cookieToken || !headerToken) return false;
+  const aBuf = Buffer.from(cookieToken, 'utf8');
+  const bBuf = Buffer.from(headerToken, 'utf8');
+  if (aBuf.length === 0 || aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
 }
 
 /**
@@ -441,8 +440,8 @@ module.exports = {
   parseCookies,
   getSessionAuthInfo,
   getSessionToken,
-  deriveCsrfToken,
-  verifyCsrfToken,
+  generateCsrfToken,
+  validateCsrf,
   setSessionCookie,
   clearSessionCookie,
   setCsrfCookie,
