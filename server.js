@@ -8562,25 +8562,46 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/accounting/notes' && method === 'POST') {
       const b = await parseBody(req);
-      const noteRes = createCreditDebitNote(rawDb, {
-        tenantId: currentUser.tenant_id,
-        branchId: currentUser.active_branch_id || null,
-        noteType: b.note_type === 'debit_note' ? 'debit_note' : 'credit_note',
-        noteDate: b.note_date || getLocalDateString(),
-        partyName: String(b.party_name || '').trim(),
-        taxableAmount: b.taxable_amount,
-        cgstAmount: b.cgst_amount || 0,
-        sgstAmount: b.sgst_amount || 0,
-        igstAmount: b.igst_amount || 0,
-        reason: String(b.reason || '').trim(),
-        originalInvoiceId: b.original_invoice_id ? parseInt(b.original_invoice_id, 10) : null,
-        originalPurchaseId: b.original_purchase_id ? parseInt(b.original_purchase_id, 10) : null,
-        settlementMode: b.settlement_mode || 'Due',
-        createdBy: currentUser.id
-      });
-      if (b.note_type !== 'debit_note' && (!b.settlement_mode || b.settlement_mode === 'Due') && b.party_name) {
-        db.prepare('UPDATE customers SET balance_due = MAX(0, balance_due - ?) WHERE name = ?').run(noteRes.total, String(b.party_name).trim());
+      const hasOrigInv = b.original_invoice_id !== undefined && b.original_invoice_id !== null && String(b.original_invoice_id).trim() !== '';
+      const hasOrigPur = b.original_purchase_id !== undefined && b.original_purchase_id !== null && String(b.original_purchase_id).trim() !== '';
+      const originalInvoiceId = hasOrigInv ? (Number.isInteger(Number(b.original_invoice_id)) && Number(b.original_invoice_id) > 0 ? Number(b.original_invoice_id) : -1) : null;
+      const originalPurchaseId = hasOrigPur ? (Number.isInteger(Number(b.original_purchase_id)) && Number(b.original_purchase_id) > 0 ? Number(b.original_purchase_id) : -1) : null;
+
+      let noteRes;
+      try {
+        noteRes = createCreditDebitNote(rawDb, {
+          tenantId: currentUser.tenant_id,
+          branchId: currentUser.active_branch_id || null,
+          noteType: b.note_type === 'debit_note' ? 'debit_note' : 'credit_note',
+          noteDate: b.note_date || getLocalDateString(),
+          partyName: String(b.party_name || '').trim(),
+          taxableAmount: b.taxable_amount,
+          cgstAmount: b.cgst_amount || 0,
+          sgstAmount: b.sgst_amount || 0,
+          igstAmount: b.igst_amount || 0,
+          reason: String(b.reason || '').trim(),
+          originalInvoiceId,
+          originalPurchaseId,
+          settlementMode: b.settlement_mode || 'Due',
+          createdBy: currentUser.id
+        });
+      } catch (noteErr) {
+        return sendJson(res, noteErr.status || 400, { success: false, error: noteErr.message });
       }
+
+      if (b.note_type !== 'debit_note' && (!b.settlement_mode || b.settlement_mode === 'Due')) {
+        if (noteRes.originalInvoiceCustomerId) {
+          db.prepare('UPDATE customers SET balance_due = MAX(0, balance_due - ?) WHERE id = ?')
+            .run(noteRes.total, noteRes.originalInvoiceCustomerId);
+        } else if (hasOrigInv && noteRes.originalInvoiceCustomerName) {
+          db.prepare('UPDATE customers SET balance_due = MAX(0, balance_due - ?) WHERE name = ?')
+            .run(noteRes.total, noteRes.originalInvoiceCustomerName);
+        } else if (!hasOrigInv && b.party_name) {
+          db.prepare('UPDATE customers SET balance_due = MAX(0, balance_due - ?) WHERE name = ?')
+            .run(noteRes.total, String(b.party_name).trim());
+        }
+      }
+      // TODO: Update supplier/vendor payable balance when a dedicated suppliers ledger table is introduced.
       enqueueUniversalSync(rawDb, currentUser.tenant_id, {
         entityType: b.note_type === 'debit_note' ? 'debit_note' : 'credit_note',
         entityId: noteRes.noteId,
