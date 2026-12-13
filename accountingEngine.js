@@ -897,7 +897,7 @@ function computeTrialBalance(rawDb, tenantId, { asOfDate = null, fromDate = null
  * Profit & Loss Statement (Income Statement)
  */
 function computeProfitAndLoss(rawDb, tenantId, { fromDate = null, toDate = null } = {}) {
-  const tb = computeTrialBalance(rawDb, tenantId, { fromDate, toDate: toDate });
+  const tb = computeTrialBalance(rawDb, tenantId, { fromDate, asOfDate: toDate });
   const incomeItems = [];
   const expenseItems = [];
   let totalIncome = 0;
