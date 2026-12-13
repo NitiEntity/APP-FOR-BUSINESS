@@ -720,6 +720,111 @@ function autoPostDaybookAdjustment(rawDb, tenantId, adjRecord, createdBy = null)
   });
 }
 
+function validateCreditDebitNoteSource(rawDb, {
+  tenantId,
+  originalInvoiceId = null,
+  originalPurchaseId = null,
+  taxable = 0,
+  cgst = 0,
+  sgst = 0,
+  igst = 0
+}) {
+  if (taxable < 0 || cgst < 0 || sgst < 0 || igst < 0) {
+    const err = new Error('Note taxable and tax amounts cannot be negative');
+    err.status = 400;
+    throw err;
+  }
+  const total = round2(taxable + cgst + sgst + igst);
+  if (total <= 0) {
+    const err = new Error('Note total amount must be greater than zero');
+    err.status = 400;
+    throw err;
+  }
+
+  let origInvoice = null;
+  if (originalInvoiceId !== null && originalInvoiceId !== undefined && String(originalInvoiceId).trim() !== '') {
+    const invId = Number(originalInvoiceId);
+    if (!Number.isInteger(invId) || invId <= 0) {
+      const err = new Error('Original invoice not found for this tenant');
+      err.status = 400;
+      throw err;
+    }
+    origInvoice = rawDb.prepare(
+      'SELECT id, customer_id, customer_name, is_interstate, total_amount FROM sales WHERE id = ? AND tenant_id = ?'
+    ).get(invId, tenantId);
+    if (!origInvoice) {
+      const err = new Error('Original invoice not found for this tenant');
+      err.status = 400;
+      throw err;
+    }
+    const usedRow = rawDb.prepare(
+      'SELECT COALESCE(SUM(total_amount), 0) as used FROM credit_debit_notes WHERE original_invoice_id = ? AND tenant_id = ?'
+    ).get(invId, tenantId);
+    if (round2((usedRow?.used || 0) + total) > round2(Number(origInvoice.total_amount) || 0) + 0.01) {
+      const err = new Error('Credit note exceeds remaining invoice value');
+      err.status = 400;
+      throw err;
+    }
+    if (Number(origInvoice.is_interstate || 0) === 1 && (cgst > 0 || sgst > 0)) {
+      const err = new Error("Tax type does not match the original invoice's interstate/intrastate status");
+      err.status = 400;
+      throw err;
+    }
+    if (Number(origInvoice.is_interstate || 0) === 0 && igst > 0) {
+      const err = new Error("Tax type does not match the original invoice's interstate/intrastate status");
+      err.status = 400;
+      throw err;
+    }
+  }
+
+  let origPurchase = null;
+  if (originalPurchaseId !== null && originalPurchaseId !== undefined && String(originalPurchaseId).trim() !== '') {
+    const purId = Number(originalPurchaseId);
+    if (!Number.isInteger(purId) || purId <= 0) {
+      const err = new Error('Original purchase not found for this tenant');
+      err.status = 400;
+      throw err;
+    }
+    origPurchase = rawDb.prepare(
+      'SELECT id, vendor_name, cgst_amount, sgst_amount, igst_amount, total_amount FROM purchases WHERE id = ? AND tenant_id = ?'
+    ).get(purId, tenantId);
+    if (!origPurchase) {
+      const err = new Error('Original purchase not found for this tenant');
+      err.status = 400;
+      throw err;
+    }
+    const usedPur = rawDb.prepare(`
+      SELECT COALESCE(SUM(total_amount), 0) as usedTotal,
+             COALESCE(SUM(cgst_amount), 0) as usedCgst,
+             COALESCE(SUM(sgst_amount), 0) as usedSgst,
+             COALESCE(SUM(igst_amount), 0) as usedIgst
+      FROM credit_debit_notes WHERE original_purchase_id = ? AND tenant_id = ?
+    `).get(purId, tenantId);
+    if (round2((usedPur?.usedTotal || 0) + total) > round2(Number(origPurchase.total_amount) || 0) + 0.01) {
+      const err = new Error('Debit note exceeds remaining purchase value');
+      err.status = 400;
+      throw err;
+    }
+    if (round2((usedPur?.usedCgst || 0) + cgst) > round2(Number(origPurchase.cgst_amount) || 0) + 0.01) {
+      const err = new Error('Debit note CGST exceeds remaining original purchase CGST');
+      err.status = 400;
+      throw err;
+    }
+    if (round2((usedPur?.usedSgst || 0) + sgst) > round2(Number(origPurchase.sgst_amount) || 0) + 0.01) {
+      const err = new Error('Debit note SGST exceeds remaining original purchase SGST');
+      err.status = 400;
+      throw err;
+    }
+    if (round2((usedPur?.usedIgst || 0) + igst) > round2(Number(origPurchase.igst_amount) || 0) + 0.01) {
+      const err = new Error('Debit note IGST exceeds remaining original purchase IGST');
+      err.status = 400;
+      throw err;
+    }
+  }
+
+  return { total, origInvoice, origPurchase };
+}
+
 function createCreditDebitNote(rawDb, {
   tenantId,
   branchId = null,
@@ -742,8 +847,18 @@ function createCreditDebitNote(rawDb, {
   const cgst = round2(parseFloat(cgstAmount) || 0);
   const sgst = round2(parseFloat(sgstAmount) || 0);
   const igst = round2(parseFloat(igstAmount) || 0);
-  const total = round2(taxable + cgst + sgst + igst);
-  if (total <= 0) throw new Error('Note total amount must be greater than zero');
+  const sourceCheck = validateCreditDebitNoteSource(rawDb, {
+    tenantId,
+    originalInvoiceId,
+    originalPurchaseId,
+    taxable,
+    cgst,
+    sgst,
+    igst
+  });
+  const total = sourceCheck.total;
+  const resolvedInvoiceId = sourceCheck.origInvoice ? sourceCheck.origInvoice.id : null;
+  const resolvedPurchaseId = sourceCheck.origPurchase ? sourceCheck.origPurchase.id : null;
 
   const prefix = type === 'credit_note' ? 'CN/' : 'DN/';
   const existingCnt = rawDb.prepare('SELECT COUNT(*) as c FROM credit_debit_notes WHERE tenant_id = ? AND note_type = ?').get(tenantId, type).c;
@@ -757,7 +872,7 @@ function createCreditDebitNote(rawDb, {
         tenant_id, branch_id, note_type, note_no, note_date, original_invoice_id, original_purchase_id,
         party_name, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, reason, created_by
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(tenantId, branchId, type, noteNo, noteDate, originalInvoiceId, originalPurchaseId, partyName, taxable, cgst, sgst, igst, total, reason, createdBy);
+    `).run(tenantId, branchId, type, noteNo, noteDate, resolvedInvoiceId, resolvedPurchaseId, partyName, taxable, cgst, sgst, igst, total, reason, createdBy);
     const noteId = Number(ins.lastInsertRowid);
 
     let jeRes;
@@ -802,7 +917,17 @@ function createCreditDebitNote(rawDb, {
 
     rawDb.prepare('UPDATE credit_debit_notes SET journal_entry_id = ? WHERE id = ?').run(jeRes.entryId, noteId);
     rawDb.exec('COMMIT;');
-    return { success: true, noteId, noteNo, journalEntryId: jeRes.entryId, entryNo: jeRes.entryNo, total };
+    return {
+      success: true,
+      noteId,
+      noteNo,
+      journalEntryId: jeRes.entryId,
+      entryNo: jeRes.entryNo,
+      total,
+      originalInvoiceId: resolvedInvoiceId,
+      originalInvoiceCustomerId: sourceCheck.origInvoice?.customer_id || null,
+      originalInvoiceCustomerName: sourceCheck.origInvoice?.customer_name || ''
+    };
   } catch (err) {
     try { rawDb.exec('ROLLBACK;'); } catch (_) {}
     throw err;
