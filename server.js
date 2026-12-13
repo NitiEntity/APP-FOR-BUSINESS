@@ -55,8 +55,8 @@ const {
   parseCookies,
   getSessionAuthInfo,
   getSessionToken,
-  deriveCsrfToken,
-  verifyCsrfToken,
+  generateCsrfToken,
+  validateCsrf,
   setSessionCookie,
   clearSessionCookie,
   setCsrfCookie,
@@ -364,9 +364,21 @@ function isSameOriginBrowserRequest(req, res) {
   }
 }
 
-function getSessionCsrfToken(sessionToken) {
-  if (!sessionToken) return '';
-  return deriveCsrfToken(getMasterKey(rawDb), sessionToken);
+const CSRF_EXEMPT_PATHS = new Set([
+  '/api/auth/login',
+  '/api/auth/bootstrap-owner',
+  '/api/auth/bootstrap-register',
+  '/api/tenants/register',
+  '/api/facebook/webhook',
+  '/api/whatsapp/webhook',
+  '/api/billing/webhook'
+]);
+
+function issueSessionCookies(res, session, req) {
+  const csrfToken = generateCsrfToken();
+  setSessionCookie(res, session.token, session.maxAgeSeconds, req);
+  setCsrfCookie(res, csrfToken, session.maxAgeSeconds, req);
+  return csrfToken;
 }
 
 // Helper: send JSON response with strict CORS & security headers
@@ -784,32 +796,27 @@ const server = http.createServer(async (req, res) => {
   let currentUser = getSessionUser(rawDb, req);
   let db = rawDb; // Replaced with strict tenant-scoped proxy for tenant routes
 
-  // Explicit CSRF protection layer for browser/cookie-authenticated mutating API requests
+  // Explicit CSRF double-submit protection for cookie-authenticated mutating API requests
   const isMutatingMethod = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
-  const isExternalWebhook = pathname === '/api/billing/webhook' || pathname === '/api/whatsapp/webhook' || pathname === '/api/facebook/webhook';
-  if (pathname.startsWith('/api/') && isMutatingMethod && !isExternalWebhook) {
+  const hasBearerHeader = Boolean(req.headers['authorization'] && /^Bearer\s+/i.test(req.headers['authorization']));
+  if (pathname.startsWith('/api/') && isMutatingMethod && !CSRF_EXEMPT_PATHS.has(pathname)) {
     if (req.headers['origin'] && !isSameOriginBrowserRequest(req, res)) {
       if (currentUser) {
         logAudit(rawDb, currentUser, 'CSRF_ORIGIN_REJECTED', 'api', pathname, { method, origin: req.headers['origin'] }, req);
       }
       return sendJson(res, 403, {
         success: false,
-        code: 'CSRF_ORIGIN_REJECTED',
-        error: 'Cross-origin mutating request rejected by CSRF protection.'
+        code: 'CSRF_INVALID',
+        error: 'Invalid or missing CSRF token'
       });
     }
-    if (currentUser && sessionAuthInfo.source === 'cookie') {
-      const expectedCsrf = getSessionCsrfToken(sessionAuthInfo.token);
-      const headerCsrf = String(req.headers['x-csrf-token'] || '').trim();
-      const cookieCsrf = String(parseCookies(req).csrf_token || '').trim();
-      const headerOk = verifyCsrfToken(headerCsrf, expectedCsrf);
-      const cookieOk = !cookieCsrf || verifyCsrfToken(cookieCsrf, expectedCsrf);
-      if (!headerOk || !cookieOk) {
-        logAudit(rawDb, currentUser, 'CSRF_TOKEN_INVALID', 'api', pathname, { method, hasHeader: Boolean(headerCsrf) }, req);
+    if (currentUser && !hasBearerHeader && sessionAuthInfo.source === 'cookie') {
+      if (!validateCsrf(req)) {
+        logAudit(rawDb, currentUser, 'CSRF_INVALID', 'api', pathname, { method }, req);
         return sendJson(res, 403, {
           success: false,
-          code: 'CSRF_TOKEN_INVALID',
-          error: 'Invalid or missing CSRF security token. Refresh the page and try again.'
+          code: 'CSRF_INVALID',
+          error: 'Invalid or missing CSRF token'
         });
       }
     }
@@ -997,9 +1004,7 @@ const server = http.createServer(async (req, res) => {
         try { if (fs.existsSync(OWNER_BOOTSTRAP_TOKEN_FILE)) fs.unlinkSync(OWNER_BOOTSTRAP_TOKEN_FILE); } catch (_) {}
         const admin = result.platformAdmin;
         const session = createSession(rawDb, admin.id, 7, admin.tenant_id, null);
-        const csrfToken = getSessionCsrfToken(session.token);
-        setSessionCookie(res, session.token, session.maxAgeSeconds, req);
-        setCsrfCookie(res, csrfToken, session.maxAgeSeconds, req);
+        const csrfToken = issueSessionCookies(res, session, req);
         resetLoginAttempts(rawDb, admin.id);
         return sendJson(res, 201, {
           success: true,
@@ -1051,9 +1056,7 @@ const server = http.createServer(async (req, res) => {
       }
       const { tenant, branchId, user } = provisioned;
       const session = createSession(rawDb, user.id, 7, tenant.id, branchId);
-      const csrfToken = getSessionCsrfToken(session.token);
-      setSessionCookie(res, session.token, session.maxAgeSeconds, req);
-      setCsrfCookie(res, csrfToken, session.maxAgeSeconds, req);
+      const csrfToken = issueSessionCookies(res, session, req);
       resetLoginAttempts(rawDb, user.id);
       const tDb = createTenantDb(rawDb, tenant.id, branchId);
       logAudit(tDb, user, 'TENANT_REGISTER', 'tenants', tenant.id, { slug: tenant.slug, industry: tenant.industry_type, accountingMode: tenant.accounting_mode }, req);
@@ -1092,9 +1095,7 @@ const server = http.createServer(async (req, res) => {
       const user = authRes.user;
       resetLoginAttempts(rawDb, user.id);
       const session = createSession(rawDb, user.id, 7, user.tenant_id, user.default_branch_id);
-      const csrfToken = getSessionCsrfToken(session.token);
-      setSessionCookie(res, session.token, session.maxAgeSeconds, req);
-      setCsrfCookie(res, csrfToken, session.maxAgeSeconds, req);
+      const csrfToken = issueSessionCookies(res, session, req);
       const tDb = user.tenant_id ? createTenantDb(rawDb, user.tenant_id, session.branchId) : rawDb;
       logAudit(tDb, user, 'LOGIN', 'user', user.id, 'User logged in', req);
       const tenantCtx = (user.platform_role === 'platform_admin')
@@ -1150,9 +1151,12 @@ const server = http.createServer(async (req, res) => {
         tenantContext: tenantCtx
       };
       if (currentUser && sessionAuthInfo.token) {
-        const csrfToken = getSessionCsrfToken(sessionAuthInfo.token);
+        const existingCsrf = String(parseCookies(req).csrf_token || '').trim();
+        const csrfToken = existingCsrf || generateCsrfToken();
+        if (!existingCsrf) {
+          setCsrfCookie(res, csrfToken, 7 * 24 * 60 * 60, req);
+        }
         payload.csrfToken = csrfToken;
-        setCsrfCookie(res, csrfToken, 7 * 24 * 60 * 60, req);
       } else if (!currentUser) {
         payload.registrationOpen = isPublicRegistrationEnabled(rawDb);
       }
@@ -1317,6 +1321,7 @@ const server = http.createServer(async (req, res) => {
       const b = await parseBody(req);
       const delRes = requestTenantDeletion(rawDb, currentUser, currentUser.tenant_id, b, req);
       clearSessionCookie(res, req);
+      clearCsrfCookie(res, req);
       return sendJson(res, 200, delRes);
     }
 

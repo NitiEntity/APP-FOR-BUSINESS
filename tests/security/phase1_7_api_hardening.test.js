@@ -138,7 +138,7 @@ async function run() {
       `gstB=${gstB.json?.summary?.outputGst || 0}, incomeB=${pnlB.json?.total_income || 0}`
     );
 
-    // Explicit CSRF Token Layer Verification on Cookie-Authenticated Mutating Requests
+    // Explicit CSRF Double-Submit Layer Verification
     const cookieLogin = await h.reqJson(srv.baseUrl, '/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -148,11 +148,12 @@ async function run() {
       ? cookieLogin.headers.getSetCookie()
       : String(cookieLogin.headers.get('set-cookie') || '').split(/,(?=\s*[a-z_]+=)/i);
     const sessCookie = setCookies.find(c => c.startsWith('session_token='))?.split(';')[0] || '';
-    const csrfCookie = setCookies.find(c => c.startsWith('csrf_token='))?.split(';')[0] || '';
+    const csrfCookieRaw = setCookies.find(c => c.startsWith('csrf_token=')) || '';
+    const csrfCookie = csrfCookieRaw.split(';')[0] || '';
     const csrfVal = cookieLogin.json?.csrfToken || '';
     rep.check(
-      'Login sets HttpOnly session_token + SameSite=Lax csrf_token cookie matching JSON csrfToken',
-      Boolean(sessCookie) && Boolean(csrfCookie) && Boolean(csrfVal) && csrfCookie === `csrf_token=${csrfVal}`
+      'Login sets HttpOnly session_token + readable SameSite=Lax csrf_token cookie matching JSON csrfToken',
+      Boolean(sessCookie) && Boolean(csrfCookie) && !/;\s*HttpOnly/i.test(csrfCookieRaw) && /SameSite=Lax/i.test(csrfCookieRaw) && csrfCookie === `csrf_token=${csrfVal}`
     );
 
     const cookieHeaderOnly = { 'Content-Type': 'application/json', 'Cookie': `${sessCookie}; ${csrfCookie}` };
@@ -172,19 +173,37 @@ async function run() {
       headers: { ...cookieHeaderOnly, 'X-CSRF-Token': csrfVal },
       body: JSON.stringify({ name: 'ValidCsrfClient', phone: '9864011003' })
     });
+    const bearerOnlyPost = await h.reqJson(srv.baseUrl, '/api/customers', {
+      method: 'POST',
+      headers: bHdr,
+      body: JSON.stringify({ name: 'BearerOnlyClient', phone: '9864011004' })
+    });
+    const exemptLoginWhileCookied = await h.reqJson(srv.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      headers: cookieHeaderOnly,
+      body: JSON.stringify({ username: 'beta_hardening', password: 'BetaStrongPassword#2026!' })
+    });
+    const exemptWebhookWhileCookied = await h.reqJson(srv.baseUrl, '/api/billing/webhook', {
+      method: 'POST',
+      headers: cookieHeaderOnly,
+      body: JSON.stringify({ event_id: 'csrf_exempt_probe' })
+    });
     const noCsrfLogout = await h.reqJson(srv.baseUrl, '/api/auth/logout', { method: 'POST', headers: cookieHeaderOnly });
     const validCsrfLogout = await h.reqJson(srv.baseUrl, '/api/auth/logout', {
       method: 'POST', headers: { ...cookieHeaderOnly, 'X-CSRF-Token': csrfVal }
     });
     rep.check(
-      'CSRF blocks missing/invalid token & cross-origin (403) on cookie mutations, allows matching token (201/200)',
-      noCsrfPost.status === 403 && noCsrfPost.json?.code === 'CSRF_TOKEN_INVALID'
-        && badCsrfPost.status === 403 && badCsrfPost.json?.code === 'CSRF_TOKEN_INVALID'
-        && evilOriginPost.status === 403 && evilOriginPost.json?.code === 'CSRF_ORIGIN_REJECTED'
+      'CSRF blocks cookie-only mutations without/invalid token (403 CSRF_INVALID), allows matching X-CSRF-Token, exempts Bearer & login/webhooks',
+      noCsrfPost.status === 403 && noCsrfPost.json?.code === 'CSRF_INVALID'
+        && badCsrfPost.status === 403 && badCsrfPost.json?.code === 'CSRF_INVALID'
+        && evilOriginPost.status === 403 && evilOriginPost.json?.code === 'CSRF_INVALID'
         && validCsrfPost.status === 201
-        && noCsrfLogout.status === 403
+        && bearerOnlyPost.status === 201
+        && exemptLoginWhileCookied.status === 200
+        && exemptWebhookWhileCookied.status === 401
+        && noCsrfLogout.status === 403 && noCsrfLogout.json?.code === 'CSRF_INVALID'
         && validCsrfLogout.status === 200,
-      `noCsrf=${noCsrfPost.status}, bad=${badCsrfPost.status}, evilOrigin=${evilOriginPost.status}, ok=${validCsrfPost.status}, logout=${validCsrfLogout.status}`
+      `noCsrf=${noCsrfPost.status}(${noCsrfPost.json?.code}), ok=${validCsrfPost.status}, bearer=${bearerOnlyPost.status}, login=${exemptLoginWhileCookied.status}, logout=${validCsrfLogout.status}`
     );
 
     assert.strictEqual(rep.summary().failed, 0);

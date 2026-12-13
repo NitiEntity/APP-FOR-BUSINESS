@@ -71,19 +71,6 @@ function renderErrorState(elementId, errorMsg, retryFnName, moduleName = 'data')
 let appSettings = {};
 let currentAuthUser = null;
 let onboardingOptionsCache = null;
-let currentCsrfToken = '';
-
-function getCsrfToken() {
-  if (currentCsrfToken) return currentCsrfToken;
-  try {
-    const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
-    if (m && m[1]) {
-      currentCsrfToken = decodeURIComponent(m[1]);
-      return currentCsrfToken;
-    }
-  } catch (_) {}
-  return '';
-}
 
 // Global fail-closed fetch wrapper: injects Bearer token, X-CSRF-Token & same-origin cookies on all /api/ requests
 (function installAuthenticatedFetch() {
@@ -100,13 +87,14 @@ function getCsrfToken() {
         headers.set('Authorization', `Bearer ${token}`);
       }
       if ((method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') && !headers.has('X-CSRF-Token')) {
-        const csrf = getCsrfToken();
-        if (csrf) headers.set('X-CSRF-Token', csrf);
+        const csrfMatch = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+        if (csrfMatch && csrfMatch[1]) {
+          headers.set('X-CSRF-Token', decodeURIComponent(csrfMatch[1]));
+        }
       }
       nextInit.headers = headers;
       const response = await nativeFetch(input, nextInit);
       if (response.status === 401 && !reqUrl.includes('/api/auth/')) {
-        currentCsrfToken = '';
         localStorage.removeItem('niti_auth_token');
         localStorage.removeItem('niti_auth_user');
         if (typeof showAuthGate === 'function') {
@@ -503,7 +491,6 @@ async function handleBootstrapOnboarding(e) {
       if (errEl) { errEl.innerText = data.error || 'Setup failed'; errEl.classList.remove('hidden'); }
       return;
     }
-    if (data.csrfToken) currentCsrfToken = data.csrfToken;
     localStorage.setItem('niti_auth_token', data.token);
     localStorage.setItem('niti_auth_user', JSON.stringify(data.user));
     updateUserProfileBadge(data.user);
@@ -538,7 +525,6 @@ async function handleUserLogin(e) {
       }
       return;
     }
-    if (data.csrfToken) currentCsrfToken = data.csrfToken;
     localStorage.setItem('niti_auth_token', data.token);
     localStorage.setItem('niti_auth_user', JSON.stringify(data.user));
     updateUserProfileBadge(data.user);
@@ -661,7 +647,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     const authRes = await fetch('/api/auth/me');
     const authData = await authRes.json();
     if (!authData.authenticated || !authData.user) {
-      currentCsrfToken = '';
       localStorage.removeItem('niti_auth_token');
       localStorage.removeItem('niti_auth_user');
       updateUserProfileBadge(null);
@@ -671,7 +656,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       );
       return;
     }
-    if (authData.csrfToken) currentCsrfToken = authData.csrfToken;
     updateUserProfileBadge(authData.user);
     if (authData.user.must_change_password) {
       await showAuthGate('rotate');
@@ -9751,7 +9735,6 @@ async function logout() {
       headers: token ? { 'Authorization': `Bearer ${token}` } : {}
     });
   } catch (_) {}
-  currentCsrfToken = '';
   localStorage.removeItem('niti_auth_token');
   localStorage.removeItem('niti_auth_user');
   if (typeof showToast === 'function') showToast('Signed out cleanly');
