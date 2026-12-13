@@ -263,22 +263,28 @@ function parseCookies(req) {
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) cookies[key] = decodeURIComponent(val);
+    if (key) {
+      try { cookies[key] = decodeURIComponent(val); } catch (_) { cookies[key] = val; }
+    }
   }
   return cookies;
 }
 
-function getSessionToken(req) {
+function getSessionAuthInfo(req) {
   const authHeader = req.headers['authorization'];
   if (authHeader && /^Bearer\s+/i.test(authHeader)) {
     const bearer = authHeader.replace(/^Bearer\s+/i, '').trim();
-    if (bearer) return bearer;
+    if (bearer) return { token: bearer, source: 'bearer' };
   }
   const cookies = parseCookies(req);
   if (cookies.session_token && /^[a-f0-9]{32,128}$/i.test(cookies.session_token)) {
-    return cookies.session_token;
+    return { token: cookies.session_token, source: 'cookie' };
   }
-  return null;
+  return { token: null, source: null };
+}
+
+function getSessionToken(req) {
+  return getSessionAuthInfo(req).token;
 }
 
 function isSecureRequest(req) {
@@ -287,9 +293,7 @@ function isSecureRequest(req) {
   return proto === 'https';
 }
 
-function setSessionCookie(res, token, maxAgeSeconds = 7 * 24 * 60 * 60, req = null) {
-  const secureAttr = isSecureRequest(req) ? '; Secure' : '';
-  const cookie = `session_token=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secureAttr}`;
+function appendSetCookie(res, cookie) {
   const prev = res.getHeader('Set-Cookie');
   if (prev) {
     const list = Array.isArray(prev) ? prev : [String(prev)];
@@ -299,10 +303,41 @@ function setSessionCookie(res, token, maxAgeSeconds = 7 * 24 * 60 * 60, req = nu
   }
 }
 
+function deriveCsrfToken(masterKeyHex, sessionToken) {
+  if (!masterKeyHex || !sessionToken) return '';
+  const key = /^[0-9a-f]{64}$/i.test(String(masterKeyHex))
+    ? Buffer.from(String(masterKeyHex), 'hex')
+    : String(masterKeyHex);
+  return crypto.createHmac('sha256', key).update(`csrf:${String(sessionToken)}`).digest('hex');
+}
+
+function verifyCsrfToken(providedToken, expectedToken) {
+  if (!providedToken || !expectedToken) return false;
+  const aBuf = Buffer.from(String(providedToken).trim(), 'utf8');
+  const bBuf = Buffer.from(String(expectedToken).trim(), 'utf8');
+  if (aBuf.length === 0 || aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
+
+function setSessionCookie(res, token, maxAgeSeconds = 7 * 24 * 60 * 60, req = null) {
+  const secureAttr = isSecureRequest(req) ? '; Secure' : '';
+  appendSetCookie(res, `session_token=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secureAttr}`);
+}
+
 function clearSessionCookie(res, req = null) {
   const secureAttr = isSecureRequest(req) ? '; Secure' : '';
-  const cookie = `session_token=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureAttr}`;
-  res.setHeader('Set-Cookie', cookie);
+  appendSetCookie(res, `session_token=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureAttr}`);
+}
+
+function setCsrfCookie(res, csrfToken, maxAgeSeconds = 7 * 24 * 60 * 60, req = null) {
+  if (!csrfToken) return;
+  const secureAttr = isSecureRequest(req) ? '; Secure' : '';
+  appendSetCookie(res, `csrf_token=${csrfToken}; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secureAttr}`);
+}
+
+function clearCsrfCookie(res, req = null) {
+  const secureAttr = isSecureRequest(req) ? '; Secure' : '';
+  appendSetCookie(res, `csrf_token=; SameSite=Lax; Path=/; Max-Age=0${secureAttr}`);
 }
 
 /**
@@ -403,9 +438,15 @@ module.exports = {
   recordFailedLogin,
   resetLoginAttempts,
   createSession,
+  parseCookies,
+  getSessionAuthInfo,
   getSessionToken,
+  deriveCsrfToken,
+  verifyCsrfToken,
   setSessionCookie,
   clearSessionCookie,
+  setCsrfCookie,
+  clearCsrfCookie,
   getSessionUser,
   destroySession,
   logAudit,

@@ -20,12 +20,15 @@ async function run() {
     'plat-policy-form', 'platform-plans-tbody', 'plat-onboard-form', 'btn-plat-verify-restore', 'data-business-only="true"',
     'auth-forgot-panel', 'auth-reset-panel', 'btn-open-forgot-password', 'reset-token-input',
     'simple-dedicated-view', 'btn-simple-my-bills', 'btn-simple-my-customers', 'btn-simple-my-suppliers',
-    'btn-simple-my-products', 'btn-simple-my-stock', 'btn-simple-my-reports', 'btn-simple-my-gst', 'btn-simple-back-home'
+    'btn-simple-my-products', 'btn-simple-my-stock', 'btn-simple-my-reports', 'btn-simple-my-gst', 'btn-simple-back-home',
+    'connector-sync-tier-legend', 'conn-cfg-mode-banner', 'conn-cfg-webhook-fields', 'conn-cfg-tally-wrap'
   ]) {
     assert(html.includes(id), `Missing UI element/attr: ${id}`);
   }
+  assert(html.includes('Live Built-In') && html.includes('Export-Only File Packs'), 'Missing optgroup visual separation in connector dropdowns');
+  assert(appJs.includes('X-CSRF-Token') && appJs.includes('data-sync-tier='), 'Missing CSRF header injection or Live/Export connector badge UI');
   assert(appJs.includes('applyTenantWorkspaceBranding') || appJs.includes('tally'), 'Missing workspace accounting indicator logic');
-  rep.check('JS syntax check & Phase 1B HTML controls (Sections A, B, C, D) verified', true, 'app.js/server.js/saasBilling.js clean');
+  rep.check('JS syntax check, CSRF header injection & Phase 1B/Connector Live-vs-Export UI controls verified', true, 'app.js/server.js/saasBilling.js clean');
 
   // 1. Fresh DB Pre-Owner Bootstrap API Flow (isolated HTTP + single-use token)
   const ws = h.createIsolatedWorkspace('p1b-');

@@ -71,8 +71,21 @@ function renderErrorState(elementId, errorMsg, retryFnName, moduleName = 'data')
 let appSettings = {};
 let currentAuthUser = null;
 let onboardingOptionsCache = null;
+let currentCsrfToken = '';
 
-// Global fail-closed fetch wrapper: injects Bearer token & same-origin cookies on all /api/ requests
+function getCsrfToken() {
+  if (currentCsrfToken) return currentCsrfToken;
+  try {
+    const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+    if (m && m[1]) {
+      currentCsrfToken = decodeURIComponent(m[1]);
+      return currentCsrfToken;
+    }
+  } catch (_) {}
+  return '';
+}
+
+// Global fail-closed fetch wrapper: injects Bearer token, X-CSRF-Token & same-origin cookies on all /api/ requests
 (function installAuthenticatedFetch() {
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async function(input, init = {}) {
@@ -80,14 +93,20 @@ let onboardingOptionsCache = null;
     const isApi = reqUrl.startsWith('/api/') || reqUrl.includes('://127.0.0.1:3300/api/') || reqUrl.includes('://localhost:3300/api/');
     if (isApi) {
       const token = localStorage.getItem('niti_auth_token') || '';
+      const method = String(init.method || 'GET').toUpperCase();
       const nextInit = { ...init, credentials: 'same-origin' };
       const headers = new Headers(init.headers || {});
       if (token && !headers.has('Authorization')) {
         headers.set('Authorization', `Bearer ${token}`);
       }
+      if ((method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') && !headers.has('X-CSRF-Token')) {
+        const csrf = getCsrfToken();
+        if (csrf) headers.set('X-CSRF-Token', csrf);
+      }
       nextInit.headers = headers;
       const response = await nativeFetch(input, nextInit);
       if (response.status === 401 && !reqUrl.includes('/api/auth/')) {
+        currentCsrfToken = '';
         localStorage.removeItem('niti_auth_token');
         localStorage.removeItem('niti_auth_user');
         if (typeof showAuthGate === 'function') {
@@ -403,7 +422,13 @@ async function loadOnboardingOptionsUi() {
       gstSel.innerHTML = (data.gstRegimes || []).map(g => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)} — ${escapeHtml(g.description)}</option>`).join('');
     }
     if (swSel) {
-      swSel.innerHTML = (data.accountingSoftwares || []).filter(s => s.id !== 'universal').map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.syncMode)})</option>`).join('');
+      const externals = (data.accountingSoftwares || []).filter(s => s.id !== 'universal');
+      const liveList = externals.filter(s => s.id === 'tally' || s.id === 'universal_erp');
+      const exportOnlyList = externals.filter(s => s.id !== 'tally' && s.id !== 'universal_erp');
+      swSel.innerHTML = [
+        `<optgroup label="Live Sync Adapters">${liveList.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.syncMode)})</option>`).join('')}</optgroup>`,
+        `<optgroup label="Export-Only File Packs (CSV / .IIF / JSON)">${exportOnlyList.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} — Export Pack Only</option>`).join('')}</optgroup>`
+      ].join('');
     }
   } catch (err) {
     console.error('Failed to load onboarding options:', err);
@@ -478,6 +503,7 @@ async function handleBootstrapOnboarding(e) {
       if (errEl) { errEl.innerText = data.error || 'Setup failed'; errEl.classList.remove('hidden'); }
       return;
     }
+    if (data.csrfToken) currentCsrfToken = data.csrfToken;
     localStorage.setItem('niti_auth_token', data.token);
     localStorage.setItem('niti_auth_user', JSON.stringify(data.user));
     updateUserProfileBadge(data.user);
@@ -512,6 +538,7 @@ async function handleUserLogin(e) {
       }
       return;
     }
+    if (data.csrfToken) currentCsrfToken = data.csrfToken;
     localStorage.setItem('niti_auth_token', data.token);
     localStorage.setItem('niti_auth_user', JSON.stringify(data.user));
     updateUserProfileBadge(data.user);
@@ -634,6 +661,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const authRes = await fetch('/api/auth/me');
     const authData = await authRes.json();
     if (!authData.authenticated || !authData.user) {
+      currentCsrfToken = '';
       localStorage.removeItem('niti_auth_token');
       localStorage.removeItem('niti_auth_user');
       updateUserProfileBadge(null);
@@ -643,6 +671,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       );
       return;
     }
+    if (authData.csrfToken) currentCsrfToken = authData.csrfToken;
     updateUserProfileBadge(authData.user);
     if (authData.user.must_change_password) {
       await showAuthGate('rotate');
@@ -4870,18 +4899,39 @@ async function loadAccountingConnectors() {
     accountingConnectorsList = data.connectors || [];
     const activeObj = accountingConnectorsList.find(c => c.id === activeAccountingConnector);
     if (badge && activeObj) {
-      badge.innerText = `Active: ${activeObj.name}`;
+      const isActiveLive = Boolean(activeObj.capability?.livePushSupported);
+      badge.innerText = `Active: ${activeObj.name} (${isActiveLive ? (activeObj.id === 'tally' ? 'Live Local XML :9000' : (activeObj.id === 'universal' ? 'Native Live' : 'Live Webhook')) : 'Export-Only Pack'})`;
+      badge.className = isActiveLive
+        ? 'px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200'
+        : 'px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200';
     }
     if (!grid) return;
     grid.innerHTML = accountingConnectorsList.map(c => {
       const isSelected = c.id === activeAccountingConnector;
+      const isLive = Boolean(c.capability?.livePushSupported);
+      const tierPill = c.id === 'tally'
+        ? '<span class="inline-flex items-center gap-1 text-[9px] font-black px-1.5 py-0.5 rounded bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800"><span class="w-1.5 h-1.5 rounded-full bg-cyan-500"></span>LIVE XML :9000</span>'
+        : (c.id === 'universal'
+          ? '<span class="inline-flex items-center gap-1 text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>NATIVE LIVE</span>'
+          : (c.id === 'universal_erp'
+            ? '<span class="inline-flex items-center gap-1 text-[9px] font-black px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800"><span class="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>LIVE WEBHOOK</span>'
+            : '<span class="inline-flex items-center gap-1 text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">EXPORT ONLY</span>'));
+      const baseBorder = isSelected
+        ? (isLive ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30 shadow-sm ring-1 ring-emerald-500' : 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/30 shadow-sm ring-1 ring-amber-500')
+        : (isLive ? 'border-emerald-200/80 dark:border-emerald-900/60 bg-white dark:bg-slate-900 hover:border-emerald-400' : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/70 hover:border-amber-300');
+      const modeHint = isLive
+        ? escapeHtml(c.syncMode)
+        : 'Downloadable import pack (no live cloud push)';
       return `
-        <button type="button" onclick="selectAccountingConnector('${c.id}')" class="text-left p-3 rounded-xl border transition ${isSelected ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 shadow-sm ring-1 ring-indigo-500' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-indigo-300'}">
+        <button type="button" data-provider-id="${escapeHtml(c.id)}" data-sync-tier="${isLive ? 'live' : 'export-only'}" onclick="selectAccountingConnector('${c.id}')" class="text-left p-3 rounded-xl border transition ${baseBorder}">
           <div class="flex items-center justify-between gap-1 mb-1">
             <span class="text-xs font-bold text-slate-900 dark:text-white truncate">${escapeHtml(c.name)}</span>
-            ${isSelected ? '<span class="text-[9px] font-black px-1.5 py-0.5 rounded bg-indigo-600 text-white shrink-0">ACTIVE</span>' : ''}
+            ${isSelected ? '<span class="text-[9px] font-black px-1.5 py-0.5 rounded bg-slate-900 dark:bg-white text-white dark:text-slate-900 shrink-0">ACTIVE</span>' : ''}
           </div>
-          <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate">${escapeHtml(c.syncMode)}</div>
+          <div class="flex items-center justify-between gap-1.5 mb-1">
+            ${tierPill}
+          </div>
+          <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate">${modeHint}</div>
         </button>
       `;
     }).join('');
@@ -9701,6 +9751,7 @@ async function logout() {
       headers: token ? { 'Authorization': `Bearer ${token}` } : {}
     });
   } catch (_) {}
+  currentCsrfToken = '';
   localStorage.removeItem('niti_auth_token');
   localStorage.removeItem('niti_auth_user');
   if (typeof showToast === 'function') showToast('Signed out cleanly');
@@ -9732,8 +9783,13 @@ async function loadUniversalConnectorPanel() {
 
     const badge = document.getElementById('active-accounting-badge');
     if (badge && data.activeSoftware) {
-      const cap = (data.connectors || []).find(c => c.id === data.activeSoftware)?.capability;
-      badge.innerText = `Active: ${data.activeSoftware}${cap?.badgeText ? ' (' + cap.badgeText + ')' : ''}`;
+      const activeObj = (data.connectors || []).find(c => c.id === data.activeSoftware);
+      const cap = activeObj?.capability;
+      const isLive = Boolean(cap?.livePushSupported);
+      badge.innerText = `Active: ${activeObj?.name || data.activeSoftware} (${isLive ? (cap?.badgeText || 'Live Sync') : 'Export-Only Pack'})`;
+      badge.className = isLive
+        ? 'px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200'
+        : 'px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200';
     }
 
     populateConnectorConfigForm(data.activeSoftware || 'universal');
@@ -9752,9 +9808,42 @@ function populateConnectorConfigForm(providerId) {
   const capDef = (data.connectors || []).find(c => c.id === providerId)?.capability;
 
   const capBadge = document.getElementById('conn-cfg-capability-badge');
+  const isLive = Boolean(capDef?.livePushSupported);
   if (capBadge && capDef) {
-    capBadge.innerText = capDef.badgeText || capDef.capabilityTier || 'Ready';
+    if (providerId === 'tally') {
+      capBadge.innerText = 'Live Local XML Sync (:9000)';
+      capBadge.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300';
+    } else if (providerId === 'universal_erp') {
+      capBadge.innerText = 'Live Signed Webhook + Pack';
+      capBadge.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300';
+    } else if (isLive) {
+      capBadge.innerText = 'Native Live Ledger';
+      capBadge.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
+    } else {
+      capBadge.innerText = 'Export-Only File Pack (No Live API)';
+      capBadge.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
+    }
   }
+  const modeBanner = document.getElementById('conn-cfg-mode-banner');
+  if (modeBanner) {
+    if (providerId === 'tally') {
+      modeBanner.className = 'p-2.5 rounded-lg border text-[11px] bg-cyan-50 dark:bg-cyan-950/30 border-cyan-200 dark:border-cyan-800 text-cyan-900 dark:text-cyan-200';
+      modeBanner.innerText = 'Live Local Sync Adapter: Syncs directly with local TallyPrime / Tally.ERP 9 XML Gateway on Port 9000 (or Local Windows Agent) + supports XML/CSV file export.';
+    } else if (providerId === 'universal_erp') {
+      modeBanner.className = 'p-2.5 rounded-lg border text-[11px] bg-indigo-50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800 text-indigo-900 dark:text-indigo-200';
+      modeBanner.innerText = 'Live Signed Webhook Adapter: Delivers real-time HMAC-SHA256 signed JSON vouchers with outbox retry & conflict resolution + CSV/JSON exports.';
+    } else if (isLive) {
+      modeBanner.className = 'p-2.5 rounded-lg border text-[11px] bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200';
+      modeBanner.innerText = 'Native Built-In Ledger: Real-time double-entry & GST accounting runs directly inside this workspace with zero external sync dependency.';
+    } else {
+      modeBanner.className = 'p-2.5 rounded-lg border text-[11px] bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200';
+      modeBanner.innerText = 'Export-Only File Pack: Live cloud API push/pull is NOT enabled for this provider. Outbox jobs queue as ExportReady — use the 1-Click Download buttons above to export CSV / .IIF / XML / GSTR-1 files.';
+    }
+  }
+  const tallyWrap = document.getElementById('conn-cfg-tally-wrap');
+  if (tallyWrap) tallyWrap.classList.toggle('hidden', providerId !== 'tally');
+  const webhookFields = document.getElementById('conn-cfg-webhook-fields');
+  if (webhookFields) webhookFields.classList.toggle('hidden', providerId === 'universal' || providerId === 'tally');
   const dirEl = document.getElementById('conn-cfg-direction');
   if (dirEl && conn?.sync_direction) dirEl.value = conn.sync_direction;
 

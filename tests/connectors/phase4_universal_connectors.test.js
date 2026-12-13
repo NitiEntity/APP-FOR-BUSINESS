@@ -90,13 +90,18 @@ async function run() {
     const zohoCap = connA0.json.connectors.find(c => c.id === 'zoho_books')?.capability;
     const tallyCap = connA0.json.connectors.find(c => c.id === 'tally')?.capability;
     const erpCap = connA0.json.connectors.find(c => c.id === 'universal_erp')?.capability;
+    const exportOnlyIds = ['zoho_books', 'quickbooks', 'xero', 'busy', 'marg_erp', 'vyapar', 'cleartax_gst'];
+    const exportOnlyHonest = exportOnlyIds.every(id => connA0.json.connectors.find(c => c.id === id)?.capability?.livePushSupported === false);
     rep.check(
-      '10 provider connectors & honest capability tiers returned',
+      '10 provider connectors & honest live vs export-only capability tiers returned',
       connA0.status === 200 && connA0.json.connectors.length === 10
         && zohoCap?.capabilityTier === 'ADAPTER_AND_FILE_EXPORT'
         && tallyCap?.capabilityTier === 'LOCAL_AGENT_LIVE'
-        && erpCap?.capabilityTier === 'WEBHOOK_LIVE',
-      `count=${connA0.json?.connectors?.length}`
+        && tallyCap?.livePushSupported === true
+        && erpCap?.capabilityTier === 'WEBHOOK_LIVE'
+        && erpCap?.livePushSupported === true
+        && exportOnlyHonest,
+      `count=${connA0.json?.connectors?.length}, exportOnlyHonest=${exportOnlyHonest}`
     );
 
     // 4. SSRF / Non-HTTPS rejection & AES-256-GCM encryption + API masking

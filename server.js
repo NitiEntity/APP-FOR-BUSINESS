@@ -52,9 +52,15 @@ const {
   recordFailedLogin,
   resetLoginAttempts,
   createSession,
+  parseCookies,
+  getSessionAuthInfo,
   getSessionToken,
+  deriveCsrfToken,
+  verifyCsrfToken,
   setSessionCookie,
   clearSessionCookie,
+  setCsrfCookie,
+  clearCsrfCookie,
   getSessionUser,
   destroySession,
   logAudit,
@@ -343,6 +349,26 @@ function resolveCorsOrigin(req, database) {
   return null;
 }
 
+function isSameOriginBrowserRequest(req, res) {
+  const origin = String(req?.headers?.origin || '').trim();
+  if (!origin) return true;
+  if (res.__corsOrigin) return true;
+  const hostHeader = String(req?.headers?.host || '').split(',')[0].trim().toLowerCase();
+  if (!hostHeader) return false;
+  try {
+    const parsedOrigin = new URL(origin);
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return false;
+    return parsedOrigin.host.toLowerCase() === hostHeader;
+  } catch (_) {
+    return false;
+  }
+}
+
+function getSessionCsrfToken(sessionToken) {
+  if (!sessionToken) return '';
+  return deriveCsrfToken(getMasterKey(rawDb), sessionToken);
+}
+
 // Helper: send JSON response with strict CORS & security headers
 function sendJson(res, statusCode, data) {
   const headers = {
@@ -356,7 +382,7 @@ function sendJson(res, statusCode, data) {
     headers['Access-Control-Allow-Origin'] = res.__corsOrigin;
     headers['Access-Control-Allow-Credentials'] = 'true';
     headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Webhook-Token, X-Support-Grant-Token';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-CSRF-Token, X-Webhook-Token, X-Support-Grant-Token';
     headers['Vary'] = 'Origin';
   }
   res.writeHead(statusCode, headers);
@@ -710,7 +736,7 @@ const server = http.createServer(async (req, res) => {
       'Access-Control-Allow-Origin': res.__corsOrigin,
       'Access-Control-Allow-Credentials': 'true',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Webhook-Token, X-Support-Grant-Token',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Webhook-Token, X-Support-Grant-Token',
       'Vary': 'Origin'
     });
     return res.end();
@@ -754,8 +780,40 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Fail-closed multi-tenant user session resolution
+  const sessionAuthInfo = getSessionAuthInfo(req);
   let currentUser = getSessionUser(rawDb, req);
   let db = rawDb; // Replaced with strict tenant-scoped proxy for tenant routes
+
+  // Explicit CSRF protection layer for browser/cookie-authenticated mutating API requests
+  const isMutatingMethod = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+  const isExternalWebhook = pathname === '/api/billing/webhook' || pathname === '/api/whatsapp/webhook' || pathname === '/api/facebook/webhook';
+  if (pathname.startsWith('/api/') && isMutatingMethod && !isExternalWebhook) {
+    if (req.headers['origin'] && !isSameOriginBrowserRequest(req, res)) {
+      if (currentUser) {
+        logAudit(rawDb, currentUser, 'CSRF_ORIGIN_REJECTED', 'api', pathname, { method, origin: req.headers['origin'] }, req);
+      }
+      return sendJson(res, 403, {
+        success: false,
+        code: 'CSRF_ORIGIN_REJECTED',
+        error: 'Cross-origin mutating request rejected by CSRF protection.'
+      });
+    }
+    if (currentUser && sessionAuthInfo.source === 'cookie') {
+      const expectedCsrf = getSessionCsrfToken(sessionAuthInfo.token);
+      const headerCsrf = String(req.headers['x-csrf-token'] || '').trim();
+      const cookieCsrf = String(parseCookies(req).csrf_token || '').trim();
+      const headerOk = verifyCsrfToken(headerCsrf, expectedCsrf);
+      const cookieOk = !cookieCsrf || verifyCsrfToken(cookieCsrf, expectedCsrf);
+      if (!headerOk || !cookieOk) {
+        logAudit(rawDb, currentUser, 'CSRF_TOKEN_INVALID', 'api', pathname, { method, hasHeader: Boolean(headerCsrf) }, req);
+        return sendJson(res, 403, {
+          success: false,
+          code: 'CSRF_TOKEN_INVALID',
+          error: 'Invalid or missing CSRF security token. Refresh the page and try again.'
+        });
+      }
+    }
+  }
 
   // Enforce Fail-Closed Authentication, Platform Governance Separation, RBAC & Module Guards
   if (pathname.startsWith('/api/') && !isPublicApiRoute(pathname, method)) {
@@ -939,11 +997,14 @@ const server = http.createServer(async (req, res) => {
         try { if (fs.existsSync(OWNER_BOOTSTRAP_TOKEN_FILE)) fs.unlinkSync(OWNER_BOOTSTRAP_TOKEN_FILE); } catch (_) {}
         const admin = result.platformAdmin;
         const session = createSession(rawDb, admin.id, 7, admin.tenant_id, null);
+        const csrfToken = getSessionCsrfToken(session.token);
         setSessionCookie(res, session.token, session.maxAgeSeconds, req);
+        setCsrfCookie(res, csrfToken, session.maxAgeSeconds, req);
         resetLoginAttempts(rawDb, admin.id);
         return sendJson(res, 201, {
           success: true,
           token: session.token,
+          csrfToken,
           user: {
             id: admin.id,
             tenant_id: admin.tenant_id,
@@ -990,7 +1051,9 @@ const server = http.createServer(async (req, res) => {
       }
       const { tenant, branchId, user } = provisioned;
       const session = createSession(rawDb, user.id, 7, tenant.id, branchId);
+      const csrfToken = getSessionCsrfToken(session.token);
       setSessionCookie(res, session.token, session.maxAgeSeconds, req);
+      setCsrfCookie(res, csrfToken, session.maxAgeSeconds, req);
       resetLoginAttempts(rawDb, user.id);
       const tDb = createTenantDb(rawDb, tenant.id, branchId);
       logAudit(tDb, user, 'TENANT_REGISTER', 'tenants', tenant.id, { slug: tenant.slug, industry: tenant.industry_type, accountingMode: tenant.accounting_mode }, req);
@@ -998,6 +1061,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 201, {
         success: true,
         token: session.token,
+        csrfToken,
         user: {
           ...user,
           tenant_uuid: tenant.tenant_uuid,
@@ -1028,7 +1092,9 @@ const server = http.createServer(async (req, res) => {
       const user = authRes.user;
       resetLoginAttempts(rawDb, user.id);
       const session = createSession(rawDb, user.id, 7, user.tenant_id, user.default_branch_id);
+      const csrfToken = getSessionCsrfToken(session.token);
       setSessionCookie(res, session.token, session.maxAgeSeconds, req);
+      setCsrfCookie(res, csrfToken, session.maxAgeSeconds, req);
       const tDb = user.tenant_id ? createTenantDb(rawDb, user.tenant_id, session.branchId) : rawDb;
       logAudit(tDb, user, 'LOGIN', 'user', user.id, 'User logged in', req);
       const tenantCtx = (user.platform_role === 'platform_admin')
@@ -1038,6 +1104,7 @@ const server = http.createServer(async (req, res) => {
         success: true,
         isPlatformAdmin: user.platform_role === 'platform_admin',
         token: session.token,
+        csrfToken,
         user: {
           id: user.id,
           tenant_id: user.tenant_id,
@@ -1060,6 +1127,7 @@ const server = http.createServer(async (req, res) => {
       const tok = getSessionToken(req);
       if (tok) destroySession(rawDb, tok);
       clearSessionCookie(res, req);
+      clearCsrfCookie(res, req);
       if (currentUser) {
         const logTarget = currentUser.tenant_id ? createTenantDb(rawDb, currentUser.tenant_id) : rawDb;
         logAudit(logTarget, currentUser, 'LOGOUT', 'user', currentUser.id, 'User logged out', req);
@@ -1081,7 +1149,11 @@ const server = http.createServer(async (req, res) => {
         user: currentUser,
         tenantContext: tenantCtx
       };
-      if (!currentUser) {
+      if (currentUser && sessionAuthInfo.token) {
+        const csrfToken = getSessionCsrfToken(sessionAuthInfo.token);
+        payload.csrfToken = csrfToken;
+        setCsrfCookie(res, csrfToken, 7 * 24 * 60 * 60, req);
+      } else if (!currentUser) {
         payload.registrationOpen = isPublicRegistrationEnabled(rawDb);
       }
       return sendJson(res, 200, payload);
