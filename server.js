@@ -2641,6 +2641,9 @@ const server = http.createServer(async (req, res) => {
           payloadXml: saleXml,
           idempotencyKey: `SALE-${saleId}-${invoiceNo}`
         });
+        if ((saleSettings.accounting_software || '') === 'tally') {
+          enqueueSync(db, 'sale', saleId, 'Create', saleXml, `SALE-${saleId}-${invoiceNo}`, isDemo);
+        }
       }
 
       // Trigger Business Automations
@@ -2653,6 +2656,115 @@ const server = http.createServer(async (req, res) => {
         invoiceNo,
         total: roundedTotal,
         is_demo: isDemo
+      });
+    }
+
+    const pushTallyMatch = method === 'POST' ? pathname.match(/^\/api\/sales\/(\d+)\/push-to-tally$/) : null;
+    if (pushTallyMatch) {
+      const saleId = parseInt(pushTallyMatch[1], 10);
+      const settings = db.prepare('SELECT * FROM settings WHERE id = 1').get() || {};
+      if ((settings.accounting_software || '') !== 'tally') {
+        return sendJson(res, 400, {
+          success: false,
+          error: 'TallyPrime connector is not active for this workspace'
+        });
+      }
+
+      const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
+      if (!sale) {
+        return sendJson(res, 404, { success: false, error: 'Sale not found' });
+      }
+
+      const items = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(sale.id);
+      const voucherXml = buildSaleVoucherXml(sale, settings, items, db);
+      const tallyUrl = settings.tally_url || 'http://127.0.0.1:9000';
+      const tallyCompany = settings.tally_company || '';
+      const envelopeXml = voucherXml.includes('<ENVELOPE>') ? voucherXml : wrapInTallyEnvelope(voucherXml, tallyCompany);
+
+      const tallyResult = await sendToTally(envelopeXml, tallyUrl);
+      const idempotencyKey = `SALE-${sale.id}-${sale.invoice_no}`;
+      const existingQueue = db.prepare(`
+        SELECT id FROM sync_queue
+        WHERE (entity_type = 'sale' AND entity_id = ?) OR idempotency_key = ?
+        ORDER BY id DESC LIMIT 1
+      `).get(sale.id, idempotencyKey);
+
+      if (tallyResult.success && (tallyResult.created > 0 || tallyResult.altered > 0)) {
+        const now = new Date().toISOString();
+        db.prepare(`
+          UPDATE sales
+          SET tally_synced = 1, tally_sync_mode = 'live_imported', tally_sync_time = ?, sync_error = ''
+          WHERE id = ?
+        `).run(now, sale.id);
+
+        if (existingQueue) {
+          db.prepare(`
+            UPDATE sync_queue
+            SET status = 'Success', tally_sync_mode = 'live_imported', payload_xml = ?,
+                error_message = '', claim_id = NULL, lease_expires_at = NULL, last_attempt_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `).run(voucherXml, existingQueue.id);
+        } else {
+          db.prepare(`
+            INSERT INTO sync_queue (
+              idempotency_key, entity_type, entity_id, action, payload_xml,
+              status, is_demo, tally_sync_mode, last_attempt_at
+            ) VALUES (?, 'sale', ?, 'Create', ?, 'Success', ?, 'live_imported', CURRENT_TIMESTAMP)
+          `).run(idempotencyKey, sale.id, voucherXml, sale.is_demo ? 1 : 0);
+        }
+
+        logAudit(db, currentUser, 'PUSH_SALE_TALLY_SUCCESS', 'sale', sale.id, {
+          invoiceNo: sale.invoice_no,
+          created: tallyResult.created,
+          altered: tallyResult.altered
+        }, req);
+
+        return sendJson(res, 200, {
+          success: true,
+          message: 'Pushed to TallyPrime',
+          created: tallyResult.created,
+          altered: tallyResult.altered,
+          lastVchId: tallyResult.lastVchId || 0
+        });
+      }
+
+      let errMsg = '';
+      if (tallyResult.tallyUnreachable) {
+        const portMatch = String(tallyUrl).match(/:(\d+)/);
+        const portNum = portMatch ? portMatch[1] : '9000';
+        errMsg = `TallyPrime is offline on port ${portNum}${tallyResult.error ? ` (${tallyResult.error})` : ''}`;
+      } else {
+        const detail = (tallyResult.errorDetails && tallyResult.errorDetails.length > 0)
+          ? tallyResult.errorDetails.join(' | ')
+          : (tallyResult.error || 'Voucher rejected (0 created)');
+        errMsg = `TallyPrime rejected the voucher: ${detail}`;
+      }
+
+      db.prepare('UPDATE sales SET tally_synced = 0, sync_error = ? WHERE id = ?').run(errMsg, sale.id);
+      if (existingQueue) {
+        db.prepare(`
+          UPDATE sync_queue
+          SET status = 'Pending', payload_xml = ?, error_message = ?,
+              claim_id = NULL, lease_expires_at = NULL, last_attempt_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(voucherXml, errMsg, existingQueue.id);
+      } else {
+        db.prepare(`
+          INSERT INTO sync_queue (
+            idempotency_key, entity_type, entity_id, action, payload_xml,
+            status, error_message, is_demo, tally_sync_mode, last_attempt_at
+          ) VALUES (?, 'sale', ?, 'Create', ?, 'Pending', ?, ?, 'not_synced', CURRENT_TIMESTAMP)
+        `).run(idempotencyKey, sale.id, voucherXml, errMsg, sale.is_demo ? 1 : 0);
+      }
+
+      logAudit(db, currentUser, 'PUSH_SALE_TALLY_FAILED', 'sale', sale.id, {
+        invoiceNo: sale.invoice_no,
+        error: errMsg
+      }, req);
+
+      return sendJson(res, 200, {
+        success: false,
+        error: errMsg
       });
     }
 
@@ -2843,7 +2955,6 @@ const server = http.createServer(async (req, res) => {
 
       // Automatically queue for Tally sync & Universal Outbox
       const xml = buildPurchaseVoucherXml(purRecord, settings);
-      enqueueSync(db, 'purchase', purRecord.id, 'Create', xml, `PUR-${purRecord.id}-${purRecord.bill_no}`);
       enqueueUniversalSync(rawDb, currentUser.tenant_id, {
         entityType: 'purchase',
         entityId: purRecord.id,
@@ -2852,6 +2963,9 @@ const server = http.createServer(async (req, res) => {
         payloadXml: xml,
         idempotencyKey: `PUR-${purRecord.id}-${purRecord.bill_no}`
       });
+      if ((settings?.accounting_software || '') === 'tally') {
+        enqueueSync(db, 'purchase', purRecord.id, 'Create', xml, `PUR-${purRecord.id}-${purRecord.bill_no}`);
+      }
 
       logAudit(db, currentUser, 'CREATE_PURCHASE', 'purchase', purRecord.id, { billNo, totalAmount, serviceId, quantity }, req);
       return sendJson(res, 201, { success: true, purchaseId: purResult.lastInsertRowid });

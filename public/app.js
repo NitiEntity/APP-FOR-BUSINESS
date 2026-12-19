@@ -1594,6 +1594,10 @@ async function loadSalesList() {
             <button onclick="window.open('/api/invoices/' + ${s.id} + '/print', '_blank')" title="View / Print Tax Invoice (A4)" class="text-indigo-600 hover:text-indigo-900 p-1 rounded hover:bg-indigo-50">
               <i class="ph-bold ph-file-text text-base"></i>
             </button>
+            ${(currentTenantContext?.tenant?.accounting_software === 'tally' && s.tally_synced !== 1) ? `
+              <button onclick="pushSaleToTally(${s.id}, this)" title="Push to TallyPrime" class="text-cyan-600 hover:text-cyan-900 p-1 rounded hover:bg-cyan-50">
+                <i class="ph-bold ph-paper-plane-tilt text-base"></i>
+              </button>` : ''}
             ${(s.payment_status !== 'Paid' && (s.balance_due > 0 || s.payment_mode === 'Due')) ? `
               <button onclick="openRecordPaymentModal(${s.id}, '${escapeHtml(s.invoice_no)}', ${s.balance_due || s.total_amount})" title="Record Invoice Payment" class="text-emerald-600 hover:text-emerald-900 p-1 rounded hover:bg-emerald-50">
                 <i class="ph-bold ph-hand-coins text-base"></i>
@@ -5722,9 +5726,88 @@ async function openPrintModal(saleId) {
       </div>
     `;
 
-    document.getElementById('print-modal').classList.remove('hidden');
+    const printModal = document.getElementById('print-modal');
+    const modalCard = printModal?.firstElementChild;
+    let tallyBar = document.getElementById('print-modal-tally-bar');
+    if (modalCard && !tallyBar) {
+      tallyBar = document.createElement('div');
+      tallyBar.id = 'print-modal-tally-bar';
+      tallyBar.className = 'bg-slate-50 px-4 py-2.5 border-t border-slate-200 flex flex-col gap-1.5';
+      const footerBar = modalCard.lastElementChild;
+      modalCard.insertBefore(tallyBar, footerBar);
+    }
+    if (tallyBar) {
+      const isTallyActive = (settings?.accounting_software || currentTenantContext?.tenant?.accounting_software) === 'tally';
+      if (isTallyActive) {
+        tallyBar.classList.remove('hidden');
+        const synced = s.tally_synced === 1;
+        tallyBar.innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold ${synced ? 'text-emerald-700' : 'text-slate-700'}">
+              ${synced ? 'TallyPrime Status: Synced' : 'TallyPrime Status: Pending Push'}
+            </span>
+            <button id="btn-modal-push-tally" onclick="pushSaleToTally(${s.id}, this)" class="bg-cyan-600 hover:bg-cyan-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg flex items-center space-x-1 shadow-sm">
+              <i class="ph-bold ph-paper-plane-tilt"></i><span>${synced ? 'Re-Push to Tally' : 'Push to Tally'}</span>
+            </button>
+          </div>
+          <div id="print-modal-tally-status" class="text-[11px] ${s.sync_error ? 'text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-1' : 'hidden'}">${s.sync_error ? escapeHtml(s.sync_error) : ''}</div>
+        `;
+      } else {
+        tallyBar.classList.add('hidden');
+        tallyBar.innerHTML = '';
+      }
+    }
+
+    printModal.classList.remove('hidden');
   } catch (err) {
     showToast('Failed to load invoice receipt: ' + err.message, 'error');
+  }
+}
+
+async function pushSaleToTally(saleId, btnEl = null) {
+  const statusEl = document.getElementById('print-modal-tally-status');
+  const origHtml = btnEl ? btnEl.innerHTML : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = '<i class="ph-bold ph-spinner animate-spin"></i><span>Pushing...</span>';
+  }
+  if (statusEl) {
+    statusEl.className = 'text-[11px] text-slate-600 bg-slate-100 border border-slate-200 rounded px-2 py-1';
+    statusEl.innerText = 'Sending voucher XML to TallyPrime...';
+  }
+
+  try {
+    const res = await fetch(`/api/sales/${saleId}/push-to-tally`, { method: 'POST' });
+    const data = await res.json();
+    if (data.success) {
+      const msg = data.message || 'Pushed to TallyPrime';
+      if (statusEl) {
+        statusEl.className = 'text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2 py-1';
+        statusEl.innerText = msg;
+      }
+      showToast(msg, 'success');
+      if (btnEl) btnEl.innerHTML = '<i class="ph-bold ph-check"></i><span>Pushed to Tally</span>';
+      await loadSalesList();
+      if (typeof loadSyncQueueTable === 'function') await loadSyncQueueTable();
+    } else {
+      const errMsg = data.error || 'Push to TallyPrime failed';
+      if (statusEl) {
+        statusEl.className = 'text-[11px] font-semibold text-rose-800 bg-rose-50 border border-rose-200 rounded px-2 py-1';
+        statusEl.innerText = errMsg;
+      }
+      showToast(errMsg, 'error');
+      if (btnEl) btnEl.innerHTML = origHtml || '<i class="ph-bold ph-paper-plane-tilt"></i><span>Push to Tally</span>';
+    }
+  } catch (err) {
+    const errMsg = 'Failed to reach server: ' + err.message;
+    if (statusEl) {
+      statusEl.className = 'text-[11px] font-semibold text-rose-800 bg-rose-50 border border-rose-200 rounded px-2 py-1';
+      statusEl.innerText = errMsg;
+    }
+    showToast(errMsg, 'error');
+    if (btnEl) btnEl.innerHTML = origHtml || '<i class="ph-bold ph-paper-plane-tilt"></i><span>Push to Tally</span>';
+  } finally {
+    if (btnEl) btnEl.disabled = false;
   }
 }
 
