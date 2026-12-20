@@ -431,7 +431,9 @@ async function testConnectorConnection(rawDb, tenantId, providerId = null) {
       status: probe.online ? 'connected' : 'needs_credentials',
       provider_id: 'tally',
       capabilityTier: cap.capabilityTier,
-      detail: probe.online ? `Connected to TallyPrime at ${tallyUrl}` : (probe.error || `TallyPrime offline at ${tallyUrl}`)
+      detail: probe.online
+        ? `Connected to TallyPrime at ${tallyUrl}${probe.company ? ` (${probe.company})` : ''}`
+        : (probe.error || `TallyPrime offline at ${tallyUrl}`)
     };
   } else if (row.provider_id === 'universal_erp') {
     if (!secrets.webhook_url) {

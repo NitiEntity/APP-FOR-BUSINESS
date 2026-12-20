@@ -2906,7 +2906,8 @@ const server = http.createServer(async (req, res) => {
       const paymentMode = b.payment_mode || 'Bank';
       const bankAccount = b.bank_account || 'Bank of Baroda';
       const taxableAmount = parseFloat(b.taxable_amount) || 0;
-      const gstRate = parseFloat(b.gst_rate) || 18.0;
+      const parsedGstRate = parseFloat(b.gst_rate);
+      const gstRate = Number.isFinite(parsedGstRate) ? parsedGstRate : 18.0;
       const itcEligible = b.itc_eligible ? 1 : 0;
       const notes = b.notes || '';
 
