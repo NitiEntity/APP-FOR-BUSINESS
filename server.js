@@ -2870,12 +2870,6 @@ const server = http.createServer(async (req, res) => {
       const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
       if (!sale) return sendJson(res, 404, { success: false, error: 'Sale invoice not found' });
 
-      // Statutory protection check: Protect the 4 verified historical sales
-      const protectedInvoices = ['INV/0001', 'INV/0002', 'INV/0003', 'INV/0004', 'INV/0005', 'INV/0006'];
-      if (protectedInvoices.includes(sale.invoice_no)) {
-        return sendJson(res, 403, { success: false, error: `Protected Statutory Sale ${sale.invoice_no} cannot be deleted to maintain compliance.` });
-      }
-
       // Reverse customer balance and LTV if genuine sale
       if (sale.is_demo === 0) {
         if (sale.payment_mode === 'Due' || sale.payment_mode === 'Khata') {
