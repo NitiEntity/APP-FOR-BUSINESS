@@ -1,6 +1,7 @@
 // tests/connectors/tally_queue_tenant_isolation.test.js
 // Regression Suite: Phase I - Multi-Tenant Tally sync_queue Isolation, Settings Fallback & Migration Safety
 const assert = require('node:assert');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -210,7 +211,8 @@ async function run() {
       `push=${pushFallback.json?.success}, globalReqs=${stubGlobal.requests.length}`
     );
 
-    // 6. Migration safety test: legacy sync_queue (no tenant_id) with pre-existing rows + copy of dev DB
+    // 6. Migration safety test: self-contained legacy sync_queue (no tenant_id) with pre-existing rows
+    //    verified directly through db.js initialization (live DB is guarded separately by live_db_safety_check.test.js)
     const migDir = path.join(ws.dir, 'mig_check');
     fs.mkdirSync(migDir, { recursive: true });
     const legacyDbPath = path.join(migDir, 'legacy_sync.db');
@@ -239,37 +241,33 @@ async function run() {
         ('OLD-PUR-2', 'purchase', 202, '<VOUCHER>OLD2</VOUCHER>');
       INSERT INTO tenant_settings (tenant_id, shop_name) VALUES (1, 'NITI ENTITY');
     `);
-    const qCols = ldb.prepare("PRAGMA table_info('sync_queue')").all().map(c => c.name);
-    if (!qCols.includes('tenant_id')) ldb.exec("ALTER TABLE sync_queue ADD COLUMN tenant_id INTEGER NOT NULL DEFAULT 1;");
-    const tsCols = ldb.prepare("PRAGMA table_info('tenant_settings')").all().map(c => c.name);
-    if (!tsCols.includes('tally_url')) ldb.exec("ALTER TABLE tenant_settings ADD COLUMN tally_url TEXT DEFAULT NULL;");
-    if (!tsCols.includes('tally_company')) ldb.exec("ALTER TABLE tenant_settings ADD COLUMN tally_company TEXT DEFAULT NULL;");
-    const migratedRows = ldb.prepare('SELECT idempotency_key, tenant_id, payload_xml FROM sync_queue ORDER BY id ASC').all();
-    const migTs = ldb.prepare('SELECT tenant_id, tally_url, tally_company FROM tenant_settings WHERE tenant_id = 1').get();
-    const icLegacy = ldb.prepare('PRAGMA integrity_check;').get()?.integrity_check;
-    const fkLegacy = ldb.prepare('PRAGMA foreign_key_check;').all();
     ldb.close();
 
-    let devCopyOk = true;
-    const liveDevDb = path.join(h.ROOT, 'portal_accounting.db');
-    if (fs.existsSync(liveDevDb)) {
-      const devCopyPath = path.join(migDir, 'dev_copy.db');
-      fs.copyFileSync(liveDevDb, devCopyPath);
-      const ddb = new h.DatabaseSync(devCopyPath);
-      const dQCols = ddb.prepare("PRAGMA table_info('sync_queue')").all().map(c => c.name);
-      if (!dQCols.includes('tenant_id')) ddb.exec("ALTER TABLE sync_queue ADD COLUMN tenant_id INTEGER NOT NULL DEFAULT 1;");
-      const dIc = ddb.prepare('PRAGMA integrity_check;').get()?.integrity_check;
-      const dFk = ddb.prepare('PRAGMA foreign_key_check;').all();
-      devCopyOk = dIc === 'ok' && dFk.length === 0 && ddb.prepare("PRAGMA table_info('sync_queue')").all().some(c => c.name === 'tenant_id');
-      ddb.close();
-    }
+    execFileSync(process.execPath, ['-e', "require('./db');"], {
+      cwd: h.ROOT,
+      env: {
+        ...process.env,
+        PORTAL_DB_PATH: legacyDbPath,
+        PORTAL_BACKUP_DIR: path.join(migDir, 'backups'),
+        PORTAL_STORAGE_ROOT: path.join(migDir, 'storage')
+      }
+    });
+
+    const ldbAfter = new h.DatabaseSync(legacyDbPath, { readOnly: true });
+    const migratedRows = ldbAfter.prepare('SELECT idempotency_key, tenant_id, payload_xml FROM sync_queue ORDER BY id ASC').all();
+    const migTs = ldbAfter.prepare('SELECT tenant_id, tally_url, tally_company FROM tenant_settings WHERE tenant_id = 1').get();
+    const icLegacy = ldbAfter.prepare('PRAGMA integrity_check;').get()?.integrity_check;
+    const fkLegacy = ldbAfter.prepare('PRAGMA foreign_key_check;').all();
+    ldbAfter.close();
 
     rep.check(
-      'Migration ALTER TABLE assigns tenant_id=1 to pre-existing rows with zero data loss and clean integrity/FK checks',
-      migratedRows.length === 2 && migratedRows.every(r => r.tenant_id === 1 && r.payload_xml.includes('<VOUCHER>'))
+      'db.js migration ALTER TABLE assigns tenant_id=1 to pre-existing rows with zero data loss and clean integrity/FK checks',
+      migratedRows.length === 2
+        && migratedRows[0].idempotency_key === 'OLD-SALE-1' && migratedRows[0].tenant_id === 1 && migratedRows[0].payload_xml === '<VOUCHER>OLD1</VOUCHER>'
+        && migratedRows[1].idempotency_key === 'OLD-PUR-2' && migratedRows[1].tenant_id === 1 && migratedRows[1].payload_xml === '<VOUCHER>OLD2</VOUCHER>'
         && migTs && migTs.tally_url === null && migTs.tally_company === null
-        && icLegacy === 'ok' && fkLegacy.length === 0 && devCopyOk,
-      `rows=${migratedRows.length}, ic=${icLegacy}, fk=${fkLegacy.length}, devCopy=${devCopyOk}`
+        && icLegacy === 'ok' && fkLegacy.length === 0,
+      `rows=${migratedRows.length}, ic=${icLegacy}, fk=${fkLegacy.length}`
     );
 
     assert.strictEqual(rep.summary().failed, 0);
