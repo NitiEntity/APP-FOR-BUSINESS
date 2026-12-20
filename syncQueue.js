@@ -1,6 +1,7 @@
 // syncQueue.js - Resilient Central Sync Queue, Idempotency, Distributed Leasing & Reconciliation Engine
 const { sendToTally, wrapInTallyEnvelope, queryTallyVouchers } = require('./tally');
 const { logAudit } = require('./auth');
+const { createTenantDb } = require('./tenantDb');
 
 /**
  * Enqueue a voucher to sync with TallyPrime with strong idempotency
@@ -42,18 +43,37 @@ function enqueueSync(db, entityType, entityId, action, payloadXml, idempotencyKe
   return { id: res.lastInsertRowid, status: 'Pending', message: 'Queued' };
 }
 
+function resolveEffectiveTenantId(db, tenantId = null) {
+  const n = Number(tenantId);
+  if (Number.isInteger(n) && n > 0) return n;
+  if (db && db.isTenantScoped && Number.isInteger(Number(db.tenantId)) && Number(db.tenantId) > 0) {
+    return Number(db.tenantId);
+  }
+  return null;
+}
+
 /**
  * Claim pending jobs with atomic distributed lease (Supports multiple client workstations)
  */
-function claimSyncJobs(db, workerId = 'default_worker', limit = 10, leaseSeconds = 60) {
+function claimSyncJobs(db, workerId = 'default_worker', limit = 10, leaseSeconds = 60, tenantId = null) {
+  const effectiveTenantId = resolveEffectiveTenantId(db, tenantId);
   // Lease pending jobs OR jobs whose previous lease expired
-  const selectClaimable = db.prepare(`
-    SELECT id FROM sync_queue
-    WHERE status = 'Pending'
-       OR (status = 'Processing' AND lease_expires_at IS NOT NULL AND lease_expires_at < CURRENT_TIMESTAMP)
-    ORDER BY id ASC
-    LIMIT ?
-  `).all(limit);
+  const selectClaimable = effectiveTenantId
+    ? db.prepare(`
+        SELECT id FROM sync_queue
+        WHERE tenant_id = ?
+          AND (status = 'Pending'
+           OR (status = 'Processing' AND lease_expires_at IS NOT NULL AND lease_expires_at < CURRENT_TIMESTAMP))
+        ORDER BY id ASC
+        LIMIT ?
+      `).all(effectiveTenantId, limit)
+    : db.prepare(`
+        SELECT id FROM sync_queue
+        WHERE status = 'Pending'
+           OR (status = 'Processing' AND lease_expires_at IS NOT NULL AND lease_expires_at < CURRENT_TIMESTAMP)
+        ORDER BY id ASC
+        LIMIT ?
+      `).all(limit);
 
   if (selectClaimable.length === 0) return [];
 
@@ -61,6 +81,21 @@ function claimSyncJobs(db, workerId = 'default_worker', limit = 10, leaseSeconds
   const placeholders = ids.map(() => '?').join(',');
 
   const leaseExpiry = new Date(Date.now() + leaseSeconds * 1000).toISOString();
+
+  if (effectiveTenantId) {
+    db.prepare(`
+      UPDATE sync_queue
+      SET status = 'Processing',
+          claim_id = ?,
+          lease_expires_at = ?,
+          last_attempt_at = CURRENT_TIMESTAMP
+      WHERE tenant_id = ? AND id IN (${placeholders})
+    `).run(workerId, leaseExpiry, effectiveTenantId, ...ids);
+
+    return db.prepare(`
+      SELECT * FROM sync_queue WHERE tenant_id = ? AND id IN (${placeholders}) AND claim_id = ?
+    `).all(effectiveTenantId, ...ids, workerId);
+  }
 
   db.prepare(`
     UPDATE sync_queue
@@ -193,9 +228,13 @@ function retryAllFailedJobs(db) {
 /**
  * Process pending items in the sync queue (Local Single-Process Mode)
  */
-async function processSyncQueue(db, tallyUrl = 'http://localhost:9000', companyName = '') {
+async function processSyncQueue(db, tallyUrl = 'http://localhost:9000', companyName = '', tenantId = null) {
+  const effectiveTenantId = resolveEffectiveTenantId(db, tenantId);
+  const targetDb = (effectiveTenantId && !db?.isTenantScoped)
+    ? createTenantDb(db, effectiveTenantId)
+    : db;
   // Check if Tally connection is alive before processing
-  const claimed = claimSyncJobs(db, 'local_processor', 25, 120);
+  const claimed = claimSyncJobs(targetDb, 'local_processor', 25, 120, effectiveTenantId);
 
   if (claimed.length === 0) {
     return { processed: 0, successes: 0, failures: 0, message: 'Queue is empty or all items leased' };
@@ -214,23 +253,23 @@ async function processSyncQueue(db, tallyUrl = 'http://localhost:9000', companyN
 
       if (tallyResult.tallyUnreachable) {
         const offlineMsg = `TallyPrime offline on ${tallyUrl} (Connection refused)`;
-        failSyncJob(db, item.id, 'local_processor', offlineMsg, false);
+        failSyncJob(targetDb, item.id, 'local_processor', offlineMsg, false);
         failures++;
         continue;
       }
 
       if (tallyResult.success && (tallyResult.created > 0 || tallyResult.altered > 0)) {
-        completeSyncJob(db, item.id, 'local_processor', tallyResult);
-        logAudit(db, null, 'SYNC_TALLY_SUCCESS', item.entity_type, item.entity_id, { queue_id: item.id, created: tallyResult.created });
+        completeSyncJob(targetDb, item.id, 'local_processor', tallyResult);
+        logAudit(targetDb, null, 'SYNC_TALLY_SUCCESS', item.entity_type, item.entity_id, { queue_id: item.id, created: tallyResult.created });
         successes++;
       } else {
         const errMsg = (tallyResult.errorDetails && tallyResult.errorDetails.join(' | ')) || tallyResult.error || (tallyResult.exceptions > 0 ? 'TallyPrime rejected voucher with XML format exception' : 'Tally rejected voucher (0 created)');
-        failSyncJob(db, item.id, 'local_processor', errMsg, false);
-        logAudit(db, null, 'SYNC_TALLY_ERROR', item.entity_type, item.entity_id, { queue_id: item.id, error: errMsg });
+        failSyncJob(targetDb, item.id, 'local_processor', errMsg, false);
+        logAudit(targetDb, null, 'SYNC_TALLY_ERROR', item.entity_type, item.entity_id, { queue_id: item.id, error: errMsg });
         failures++;
       }
     } catch (err) {
-      failSyncJob(db, item.id, 'local_processor', err.message, false);
+      failSyncJob(targetDb, item.id, 'local_processor', err.message, false);
       failures++;
     }
   }
@@ -241,10 +280,15 @@ async function processSyncQueue(db, tallyUrl = 'http://localhost:9000', companyN
 /**
  * Get live status of Sync Queue, cleanly distinguishing Real vs Demo
  */
-function getQueueStats(db) {
-  const rows = db.prepare(`
-    SELECT is_demo, status, COUNT(*) as count FROM sync_queue GROUP BY is_demo, status
-  `).all();
+function getQueueStats(db, tenantId = null) {
+  const effectiveTenantId = resolveEffectiveTenantId(db, tenantId);
+  const rows = effectiveTenantId
+    ? db.prepare(`
+        SELECT is_demo, status, COUNT(*) as count FROM sync_queue WHERE tenant_id = ? GROUP BY is_demo, status
+      `).all(effectiveTenantId)
+    : db.prepare(`
+        SELECT is_demo, status, COUNT(*) as count FROM sync_queue GROUP BY is_demo, status
+      `).all();
 
   const stats = {
     Pending: 0, Processing: 0, Success: 0, Failed: 0, Total: 0,

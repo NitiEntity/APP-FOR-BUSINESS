@@ -435,6 +435,32 @@ function parseRawBody(req) {
   });
 }
 
+function resolveTenantTallyConfig(rawDb, db, tenantId = null) {
+  let tenantSettings = null;
+  try {
+    if (db && db.isTenantScoped) {
+      tenantSettings = db.prepare('SELECT tally_url, tally_company FROM settings WHERE id = 1').get();
+    } else if (tenantId) {
+      tenantSettings = rawDb.prepare('SELECT tally_url, tally_company FROM tenant_settings WHERE tenant_id = ?').get(tenantId);
+    }
+  } catch (_) {}
+
+  let globalSettings = null;
+  try {
+    globalSettings = rawDb.prepare('SELECT tally_url, tally_company FROM settings WHERE id = 1').get();
+  } catch (_) {}
+
+  const tUrl = tenantSettings?.tally_url !== null && tenantSettings?.tally_url !== undefined ? String(tenantSettings.tally_url).trim() : '';
+  const gUrl = globalSettings?.tally_url !== null && globalSettings?.tally_url !== undefined ? String(globalSettings.tally_url).trim() : '';
+  const tComp = tenantSettings?.tally_company !== null && tenantSettings?.tally_company !== undefined ? String(tenantSettings.tally_company).trim() : '';
+  const gComp = globalSettings?.tally_company !== null && globalSettings?.tally_company !== undefined ? String(globalSettings.tally_company).trim() : '';
+
+  return {
+    tallyUrl: tUrl || gUrl || 'http://localhost:9000',
+    tallyCompany: tComp || gComp || ''
+  };
+}
+
 // Periodic Multi-Tenant Background Worker for Accounting Sync Queue
 setInterval(async () => {
   try {
@@ -448,7 +474,8 @@ setInterval(async () => {
       try {
         if (t.accounting_software === 'tally' || t.auto_sync_enabled === 1) {
           const tDb = createTenantDb(rawDb, t.tenant_id);
-          await processSyncQueue(tDb, t.tally_url || 'http://localhost:9000', t.tally_company || '');
+          const tallyCfg = resolveTenantTallyConfig(rawDb, tDb, t.tenant_id);
+          await processSyncQueue(tDb, tallyCfg.tallyUrl, tallyCfg.tallyCompany, t.tenant_id);
         }
         await processUniversalSyncJobs(rawDb, t.tenant_id);
       } catch (_) {}
@@ -2001,8 +2028,9 @@ const server = http.createServer(async (req, res) => {
     // 3. SYSTEM STATUS & CONFIGURATION
     // ==============================================================
     if (pathname === '/api/status' && method === 'GET') {
-      const settings = db.prepare('SELECT tally_url, sales_voucher_type, round_off_ledger FROM settings WHERE id = 1').get();
-      const tallyConn = await testTallyConnection(settings?.tally_url || 'http://localhost:9000');
+      const settings = db.prepare('SELECT shop_name, tally_url, sales_voucher_type, round_off_ledger FROM settings WHERE id = 1').get();
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
+      const tallyConn = await testTallyConnection(tallyCfg.tallyUrl);
 
       const today = getLocalDateString();
       const todaySummary = db.prepare(`
@@ -2015,7 +2043,7 @@ const server = http.createServer(async (req, res) => {
 
       const unsyncedSales = db.prepare('SELECT COUNT(*) as count FROM sales WHERE tally_synced = 0 AND is_demo = 0').get().count;
       const unsyncedPurchases = db.prepare('SELECT COUNT(*) as count FROM purchases WHERE tally_synced = 0 AND is_demo = 0').get().count;
-      const queueStats = getQueueStats(db);
+      const queueStats = getQueueStats(db, currentUser.tenant_id);
 
       return sendJson(res, 200, {
         server: 'online',
@@ -2025,7 +2053,7 @@ const server = http.createServer(async (req, res) => {
           companies: tallyConn.companies || [],
           company: tallyConn.company || (tallyConn.companies && tallyConn.companies[0]) || settings?.shop_name || 'Local Ledger',
           error: tallyConn.error || null,
-          url: settings?.tally_url || 'http://localhost:9000'
+          url: tallyCfg.tallyUrl
         },
         todaySummary,
         unsyncedSales,
@@ -2677,8 +2705,9 @@ const server = http.createServer(async (req, res) => {
 
       const items = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(sale.id);
       const voucherXml = buildSaleVoucherXml(sale, settings, items, db);
-      const tallyUrl = settings.tally_url || 'http://127.0.0.1:9000';
-      const tallyCompany = settings.tally_company || '';
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
+      const tallyUrl = tallyCfg.tallyUrl;
+      const tallyCompany = tallyCfg.tallyCompany;
       const envelopeXml = voucherXml.includes('<ENVELOPE>') ? voucherXml : wrapInTallyEnvelope(voucherXml, tallyCompany);
 
       const tallyResult = await sendToTally(envelopeXml, tallyUrl);
@@ -7095,8 +7124,8 @@ const server = http.createServer(async (req, res) => {
 
     // Live TallyPrime HTTP Connection Test
     if (pathname === '/api/tally/test-connection' && method === 'POST') {
-      const settings = db.prepare('SELECT tally_url FROM settings WHERE id = 1').get();
-      const tallyUrl = settings?.tally_url || 'http://localhost:9000';
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
+      const tallyUrl = tallyCfg.tallyUrl;
       const tallyRes = await testTallyConnection(tallyUrl);
 
       if (tallyRes.online) {
@@ -7219,9 +7248,10 @@ const server = http.createServer(async (req, res) => {
       db.prepare("UPDATE production_audit_checks SET status = 'Tested and verified', detail = ?, last_checked_at = CURRENT_TIMESTAMP WHERE check_key = 'promotional_consent'").run(`STOP opt-out, transactional resumption with START (promo withheld), and YES PROMO opt-in fully enforced (${consentLogs} consent audit records)`);
 
       // 10. TallyPrime Connection
-      const tallyRes = await testTallyConnection(settings?.tally_url || 'http://localhost:9000');
+      const tallyCfgAudit = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
+      const tallyRes = await testTallyConnection(tallyCfgAudit.tallyUrl);
       if (tallyRes.online) {
-        db.prepare("UPDATE production_audit_checks SET status = 'Tested and verified', detail = ?, last_checked_at = CURRENT_TIMESTAMP WHERE check_key = 'tally_connection'").run(`TallyPrime connected at ${settings.tally_url || 'http://localhost:9000'} (${tallyRes.companies.join(', ')})`);
+        db.prepare("UPDATE production_audit_checks SET status = 'Tested and verified', detail = ?, last_checked_at = CURRENT_TIMESTAMP WHERE check_key = 'tally_connection'").run(`TallyPrime connected at ${tallyCfgAudit.tallyUrl} (${tallyRes.companies.join(', ')})`);
       } else {
         db.prepare("UPDATE production_audit_checks SET status = 'Failed', detail = ?, last_checked_at = CURRENT_TIMESTAMP WHERE check_key = 'tally_connection'").run('TallyPrime is offline on port 9000. Launch TallyPrime > F12 > Advanced Configuration > Enable ODBC/XML Server.');
       }
@@ -7692,8 +7722,9 @@ const server = http.createServer(async (req, res) => {
     // Synchronization Health Dashboard API (Requirement 10)
     if (pathname === '/api/sync/health' && method === 'GET') {
       const settings = db.prepare('SELECT tally_url, tally_company, tally_last_sync_time, tally_agent_paused, auto_sync_interval_sec FROM settings WHERE id = 1').get();
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
       const connectors = db.prepare('SELECT * FROM tally_connectors ORDER BY last_heartbeat_at DESC LIMIT 10').all();
-      const queueStats = getQueueStats(db);
+      const queueStats = getQueueStats(db, currentUser.tenant_id);
       const failedJobs = db.prepare("SELECT id, idempotency_key, entity_type, entity_id, action, status, retry_count, error_message, last_attempt_at FROM sync_queue WHERE status = 'Failed' ORDER BY id DESC LIMIT 15").all();
       const recentAudit = db.prepare('SELECT id, queue_id, entity_type, action, status, error_message, created_at FROM tally_sync_audit ORDER BY id DESC LIMIT 15').all();
       const lastBackup = db.prepare('SELECT * FROM verified_backup_logs ORDER BY id DESC LIMIT 1').get() || null;
@@ -7716,8 +7747,8 @@ const server = http.createServer(async (req, res) => {
           status: tallyStatus,
           is_online: isOnline,
           port_9000_reachable: isOnline,
-          company: activeConnector?.tally_company || settings?.tally_company || 'Local Company',
-          tally_url: activeConnector?.tally_url || settings?.tally_url || 'http://127.0.0.1:9000',
+          company: activeConnector?.tally_company || tallyCfg.tallyCompany || 'Local Company',
+          tally_url: activeConnector?.tally_url || tallyCfg.tallyUrl,
           last_sync_time: settings?.tally_last_sync_time || null,
           is_paused: Boolean(settings?.tally_agent_paused)
         },
@@ -7830,28 +7861,28 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/tally/sync-queue' && method === 'GET') {
       const queue = db.prepare('SELECT * FROM sync_queue ORDER BY id DESC LIMIT 50').all();
-      const stats = getQueueStats(db);
+      const stats = getQueueStats(db, currentUser.tenant_id);
       return sendJson(res, 200, { queue, stats });
     }
 
     if (pathname === '/api/tally/sync-queue/process' && method === 'POST') {
-      const settings = db.prepare('SELECT tally_url, tally_company FROM settings WHERE id = 1').get();
-      const resProc = await processSyncQueue(db, settings?.tally_url || 'http://localhost:9000', settings?.tally_company || '');
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
+      const resProc = await processSyncQueue(db, tallyCfg.tallyUrl, tallyCfg.tallyCompany, currentUser.tenant_id);
       return sendJson(res, 200, resProc);
     }
 
     if (pathname.startsWith('/api/tally/sync-queue/retry/') && method === 'POST') {
       const queueId = pathname.split('/')[5];
       db.prepare("UPDATE sync_queue SET status = 'Pending', retry_count = 0, error_message = '' WHERE id = ?").run(queueId);
-      const settings = db.prepare('SELECT tally_url, tally_company FROM settings WHERE id = 1').get();
-      const resProc = await processSyncQueue(db, settings?.tally_url || 'http://localhost:9000', settings?.tally_company || '');
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
+      const resProc = await processSyncQueue(db, tallyCfg.tallyUrl, tallyCfg.tallyCompany, currentUser.tenant_id);
       return sendJson(res, 200, { success: true, resProc });
     }
 
     if (pathname === '/api/tally/sync-queue/retry-all' && method === 'POST') {
       db.prepare("UPDATE sync_queue SET status = 'Pending', retry_count = 0, error_message = '' WHERE status = 'Failed'").run();
-      const settings = db.prepare('SELECT tally_url, tally_company FROM settings WHERE id = 1').get();
-      const resProc = await processSyncQueue(db, settings?.tally_url || 'http://localhost:9000', settings?.tally_company || '');
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
+      const resProc = await processSyncQueue(db, tallyCfg.tallyUrl, tallyCfg.tallyCompany, currentUser.tenant_id);
       return sendJson(res, 200, { success: true, resProc });
     }
 
@@ -7919,10 +7950,10 @@ const server = http.createServer(async (req, res) => {
 
     // Reconciliation Screen Endpoint
     if (pathname === '/api/tally/reconciliation' && method === 'GET') {
-      const settings = db.prepare('SELECT tally_url FROM settings WHERE id = 1').get();
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
       const fromDate = parsedUrl.query.from || '';
       const toDate = parsedUrl.query.to || '';
-      const recResult = await performReconciliation(db, settings?.tally_url || 'http://localhost:9000', fromDate, toDate);
+      const recResult = await performReconciliation(db, tallyCfg.tallyUrl, fromDate, toDate);
       return sendJson(res, 200, recResult);
     }
 
@@ -7965,7 +7996,8 @@ const server = http.createServer(async (req, res) => {
         enqueueSync(db, 'sale', s.id, 'Create', xml, `SALE-${s.id}-${s.invoice_no}`);
       }
 
-      const procResult = await processSyncQueue(db, settings.tally_url, settings.tally_company);
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
+      const procResult = await processSyncQueue(db, tallyCfg.tallyUrl, tallyCfg.tallyCompany, currentUser.tenant_id);
       return sendJson(res, 200, { success: true, count: unsynced.length, processed: procResult });
     }
 
@@ -7982,7 +8014,8 @@ const server = http.createServer(async (req, res) => {
         enqueueSync(db, 'purchase', p.id, 'Create', xml, `PUR-${p.id}-${p.bill_no}`);
       }
 
-      const procResult = await processSyncQueue(db, settings.tally_url, settings.tally_company);
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
+      const procResult = await processSyncQueue(db, tallyCfg.tallyUrl, tallyCfg.tallyCompany, currentUser.tenant_id);
       return sendJson(res, 200, { success: true, count: unsynced.length, processed: procResult });
     }
 

@@ -1,6 +1,7 @@
 // tallySyncAgent.js - Resilient Windows Local Synchronization Agent for TallyPrime
 // Connects exclusively to local TallyPrime (port 9000) - Never exposes port 9000 to public network.
 const { db } = require('./db');
+const { createTenantDb } = require('./tenantDb');
 const {
   testTallyConnection,
   sendToTally,
@@ -44,18 +45,46 @@ function toggleAgentPause(database = db, pause = null) {
 /**
  * Fetch settings for synchronization
  */
-function getSyncSettings(database = db) {
-  const s = database.prepare(`
-    SELECT shop_name, tally_url, tally_company, sales_voucher_type, sales_goods_voucher_type,
-           receipt_voucher_type, default_customer, state_name, gstin,
-           tally_agent_paused, tally_last_sync_time, auto_sync_interval_sec,
-           cloud_mode_enabled, cloud_gateway_url, cloud_sync_token
-    FROM settings WHERE id = 1
-  `).get();
+function getSyncSettings(database = db, tenantId = null) {
+  const effectiveTenantId = (Number.isInteger(Number(tenantId)) && Number(tenantId) > 0)
+    ? Number(tenantId)
+    : (database?.isTenantScoped && Number.isInteger(Number(database.tenantId)) ? Number(database.tenantId) : null);
+
+  let s = null;
+  if (effectiveTenantId && !database?.isTenantScoped) {
+    try {
+      s = database.prepare(`
+        SELECT shop_name, tally_url, tally_company, sales_voucher_type, sales_goods_voucher_type,
+               receipt_voucher_type, default_customer, state_name, gstin,
+               tally_agent_paused, tally_last_sync_time, auto_sync_interval_sec,
+               cloud_mode_enabled, cloud_gateway_url, cloud_sync_token
+        FROM tenant_settings WHERE tenant_id = ?
+      `).get(effectiveTenantId);
+    } catch (_) {}
+  }
+  if (!s) {
+    s = database.prepare(`
+      SELECT shop_name, tally_url, tally_company, sales_voucher_type, sales_goods_voucher_type,
+             receipt_voucher_type, default_customer, state_name, gstin,
+             tally_agent_paused, tally_last_sync_time, auto_sync_interval_sec,
+             cloud_mode_enabled, cloud_gateway_url, cloud_sync_token
+      FROM settings WHERE id = 1
+    `).get();
+  }
+
+  let globalSettings = null;
+  try {
+    globalSettings = db.prepare('SELECT tally_url, tally_company FROM settings WHERE id = 1').get();
+  } catch (_) {}
+
+  const tenantTallyUrl = s?.tally_url !== null && s?.tally_url !== undefined ? String(s.tally_url).trim() : '';
+  const globalTallyUrl = globalSettings?.tally_url !== null && globalSettings?.tally_url !== undefined ? String(globalSettings.tally_url).trim() : '';
+  const tenantTallyCompany = s?.tally_company !== null && s?.tally_company !== undefined ? String(s.tally_company).trim() : '';
+  const globalTallyCompany = globalSettings?.tally_company !== null && globalSettings?.tally_company !== undefined ? String(globalSettings.tally_company).trim() : '';
 
   return {
-    tallyUrl: s?.tally_url || 'http://localhost:9000',
-    tallyCompany: s?.tally_company || s?.shop_name || 'Local Company',
+    tallyUrl: tenantTallyUrl || globalTallyUrl || 'http://localhost:9000',
+    tallyCompany: tenantTallyCompany || globalTallyCompany || s?.shop_name || 'Local Company',
     intervalSec: Math.max(5, Number(s?.auto_sync_interval_sec || 10)),
     paused: Number(s?.tally_agent_paused || 0) === 1,
     lastSyncTime: s?.tally_last_sync_time || '',
@@ -83,8 +112,14 @@ function recordSyncAudit(database, queueId, entityType, entityId, voucherNo, act
 /**
  * Process a single sync cycle
  */
-async function runSyncCycle(database = db) {
-  const config = getSyncSettings(database);
+async function runSyncCycle(database = db, tenantId = null) {
+  const effectiveTenantId = (Number.isInteger(Number(tenantId)) && Number(tenantId) > 0)
+    ? Number(tenantId)
+    : (database?.isTenantScoped && Number.isInteger(Number(database.tenantId)) ? Number(database.tenantId) : null);
+  const config = getSyncSettings(database, effectiveTenantId);
+  const targetDb = (effectiveTenantId && !database?.isTenantScoped)
+    ? createTenantDb(database, effectiveTenantId)
+    : database;
 
   if (config.paused) {
     return {
@@ -99,7 +134,7 @@ async function runSyncCycle(database = db) {
   if (!connTest.online && !connTest.success) {
     // Record honest status
     try {
-      database.prepare(`
+      targetDb.prepare(`
         UPDATE production_audit_checks
         SET status = 'Failed', detail = ?, last_checked_at = CURRENT_TIMESTAMP
         WHERE check_key = 'tally_connection'
@@ -116,7 +151,7 @@ async function runSyncCycle(database = db) {
 
   // Connection is alive
   try {
-    database.prepare(`
+    targetDb.prepare(`
       UPDATE production_audit_checks
       SET status = 'Tested and verified', detail = ?, last_checked_at = CURRENT_TIMESTAMP
       WHERE check_key = 'tally_connection'
@@ -124,11 +159,17 @@ async function runSyncCycle(database = db) {
   } catch (_) {}
 
   // 2. Fetch pending items only. CRITICAL (Requirement 6): Do NOT automatically retry Failed items!
-  const items = database.prepare(`
-    SELECT * FROM sync_queue
-    WHERE status = 'Pending'
-    ORDER BY id ASC LIMIT 10
-  `).all();
+  const items = effectiveTenantId
+    ? targetDb.prepare(`
+        SELECT * FROM sync_queue
+        WHERE tenant_id = ? AND status = 'Pending'
+        ORDER BY id ASC LIMIT 10
+      `).all(effectiveTenantId)
+    : targetDb.prepare(`
+        SELECT * FROM sync_queue
+        WHERE status = 'Pending'
+        ORDER BY id ASC LIMIT 10
+      `).all();
 
   if (items.length === 0) {
     return {
@@ -144,9 +185,9 @@ async function runSyncCycle(database = db) {
   for (const item of items) {
     // Idempotency check: verify if entity was already synced to avoid duplicate vouchers
     if (item.entity_type === 'sale') {
-      const saleRow = database.prepare('SELECT tally_synced, invoice_no FROM sales WHERE id = ?').get(item.entity_id);
+      const saleRow = targetDb.prepare('SELECT tally_synced, invoice_no FROM sales WHERE id = ?').get(item.entity_id);
       if (saleRow && saleRow.tally_synced === 1) {
-        database.prepare("UPDATE sync_queue SET status = 'Success', error_message = '' WHERE id = ?").run(item.id);
+        targetDb.prepare("UPDATE sync_queue SET status = 'Success', error_message = '' WHERE id = ?").run(item.id);
         successCount++;
         continue;
       }
@@ -163,39 +204,39 @@ async function runSyncCycle(database = db) {
     if (tallyRes.success && (tallyRes.created > 0 || tallyRes.altered > 0)) {
       // SUCCESSFUL IMPORT TO TALLYPRIME
       const nowIso = new Date().toISOString();
-      database.prepare(`
+      targetDb.prepare(`
         UPDATE sync_queue
         SET status = 'Success', tally_sync_mode = 'live_imported', error_message = '', last_attempt_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(item.id);
 
-      database.prepare('UPDATE settings SET tally_last_sync_time = CURRENT_TIMESTAMP WHERE id = 1').run();
+      try { targetDb.prepare('UPDATE settings SET tally_last_sync_time = CURRENT_TIMESTAMP WHERE id = 1').run(); } catch (_) {}
 
       // Update entity state with live imported flag
       if (item.entity_type === 'sale') {
-        database.prepare("UPDATE sales SET tally_synced = 1, tally_sync_mode = 'live_imported', tally_sync_time = ?, sync_error = '' WHERE id = ?").run(nowIso, item.entity_id);
+        targetDb.prepare("UPDATE sales SET tally_synced = 1, tally_sync_mode = 'live_imported', tally_sync_time = ?, sync_error = '' WHERE id = ?").run(nowIso, item.entity_id);
       } else if (item.entity_type === 'receipt') {
-        database.prepare("UPDATE customer_payments SET tally_synced = 1, tally_sync_mode = 'live_imported', tally_sync_time = ? WHERE id = ?").run(nowIso, item.entity_id);
+        targetDb.prepare("UPDATE customer_payments SET tally_synced = 1, tally_sync_mode = 'live_imported', tally_sync_time = ? WHERE id = ?").run(nowIso, item.entity_id);
       }
 
-      recordSyncAudit(database, item.id, item.entity_type, item.entity_id, '', item.action, 'SUCCESS', fullXml, tallyRes.rawResponse, '');
+      recordSyncAudit(targetDb, item.id, item.entity_type, item.entity_id, '', item.action, 'SUCCESS', fullXml, tallyRes.rawResponse, '');
       successCount++;
     } else {
       // FAILED IMPORT (Exponential backoff)
       const errorMsg = (tallyRes.errorDetails && tallyRes.errorDetails.join(' | ')) || tallyRes.error || 'Tally rejected XML import';
       const newRetries = item.retry_count + 1;
 
-      database.prepare(`
+      targetDb.prepare(`
         UPDATE sync_queue
         SET status = 'Failed', retry_count = ?, error_message = ?, last_attempt_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(newRetries, errorMsg, item.id);
 
       if (item.entity_type === 'sale') {
-        database.prepare('UPDATE sales SET sync_error = ? WHERE id = ?').run(errorMsg, item.entity_id);
+        targetDb.prepare('UPDATE sales SET sync_error = ? WHERE id = ?').run(errorMsg, item.entity_id);
       }
 
-      recordSyncAudit(database, item.id, item.entity_type, item.entity_id, '', item.action, 'FAILED', fullXml, tallyRes.rawResponse || '', errorMsg);
+      recordSyncAudit(targetDb, item.id, item.entity_type, item.entity_id, '', item.action, 'FAILED', fullXml, tallyRes.rawResponse || '', errorMsg);
       failureCount++;
     }
   }

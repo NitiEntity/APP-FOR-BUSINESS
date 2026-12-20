@@ -957,10 +957,18 @@ Reply "ACCEPT" to confirm or ask any question.`
   `);
 
   const queueCols = db.prepare("PRAGMA table_info('sync_queue')").all().map(c => c.name);
+  if (!queueCols.includes('tenant_id')) db.exec("ALTER TABLE sync_queue ADD COLUMN tenant_id INTEGER NOT NULL DEFAULT 1;");
   if (!queueCols.includes('is_demo')) db.exec("ALTER TABLE sync_queue ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0;");
   if (!queueCols.includes('tally_sync_mode')) db.exec("ALTER TABLE sync_queue ADD COLUMN tally_sync_mode TEXT NOT NULL DEFAULT 'not_synced';");
   if (!queueCols.includes('claim_id')) db.exec("ALTER TABLE sync_queue ADD COLUMN claim_id TEXT DEFAULT NULL;");
   if (!queueCols.includes('lease_expires_at')) db.exec("ALTER TABLE sync_queue ADD COLUMN lease_expires_at TEXT DEFAULT NULL;");
+
+  const hasTenantSettings = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tenant_settings'").get();
+  if (hasTenantSettings) {
+    const tsCols = db.prepare("PRAGMA table_info('tenant_settings')").all().map(c => c.name);
+    if (!tsCols.includes('tally_url')) db.exec("ALTER TABLE tenant_settings ADD COLUMN tally_url TEXT DEFAULT NULL;");
+    if (!tsCols.includes('tally_company')) db.exec("ALTER TABLE tenant_settings ADD COLUMN tally_company TEXT DEFAULT NULL;");
+  }
 
   // Local Tally Connectors Registry & Health Heartbeat
   db.exec(`
