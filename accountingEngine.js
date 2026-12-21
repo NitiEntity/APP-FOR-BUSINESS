@@ -201,6 +201,443 @@ function ensureAccountingSchema(rawDb) {
       SELECT RAISE(ABORT, 'IMMUTABILITY_VIOLATION: Posted journal lines cannot be deleted; issue a Reversal or Credit/Debit Note');
     END;
   `);
+
+  // Phase K: Tally-aligned Master columns (safe additive migrations)
+  try {
+    const groupCols = rawDb.prepare("PRAGMA table_info('ledger_groups')").all().map(c => c.name);
+    if (!groupCols.includes('tally_parent_name')) {
+      rawDb.exec("ALTER TABLE ledger_groups ADD COLUMN tally_parent_name TEXT DEFAULT NULL;");
+    }
+    if (!groupCols.includes('is_custom')) {
+      rawDb.exec("ALTER TABLE ledger_groups ADD COLUMN is_custom INTEGER NOT NULL DEFAULT 0;");
+    }
+    const coaCols = rawDb.prepare("PRAGMA table_info('chart_of_accounts')").all().map(c => c.name);
+    if (!coaCols.includes('tally_ledger_name')) {
+      rawDb.exec("ALTER TABLE chart_of_accounts ADD COLUMN tally_ledger_name TEXT DEFAULT NULL;");
+    }
+    if (!coaCols.includes('tally_synced')) {
+      rawDb.exec("ALTER TABLE chart_of_accounts ADD COLUMN tally_synced INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!coaCols.includes('tally_last_pushed_at')) {
+      rawDb.exec("ALTER TABLE chart_of_accounts ADD COLUMN tally_last_pushed_at TEXT DEFAULT NULL;");
+    }
+    if (!coaCols.includes('state')) {
+      rawDb.exec("ALTER TABLE chart_of_accounts ADD COLUMN state TEXT DEFAULT NULL;");
+    }
+    if (!coaCols.includes('gstin')) {
+      rawDb.exec("ALTER TABLE chart_of_accounts ADD COLUMN gstin TEXT DEFAULT NULL;");
+    }
+    if (!coaCols.includes('address')) {
+      rawDb.exec("ALTER TABLE chart_of_accounts ADD COLUMN address TEXT DEFAULT '';");
+    }
+    if (!coaCols.includes('phone')) {
+      rawDb.exec("ALTER TABLE chart_of_accounts ADD COLUMN phone TEXT DEFAULT '';");
+    }
+  } catch (migrationErr) {
+    console.warn('[AccountingEngine] Phase K schema check warning:', migrationErr.message);
+  }
+}
+
+const TALLY_STANDARD_PARENT_GROUPS = [
+  { name: 'Bank Accounts', parent: 'Current Assets', nature: 'Asset', order: 12 },
+  { name: 'Cash-in-Hand', parent: 'Current Assets', nature: 'Asset', order: 11 },
+  { name: 'Sundry Debtors', parent: 'Current Assets', nature: 'Asset', order: 13 },
+  { name: 'Sundry Creditors', parent: 'Current Liabilities', nature: 'Liability', order: 21 },
+  { name: 'Purchase Accounts', parent: '', nature: 'Expense', order: 50 },
+  { name: 'Sales Accounts', parent: '', nature: 'Income', order: 40 },
+  { name: 'Direct Incomes', parent: '', nature: 'Income', order: 42 },
+  { name: 'Indirect Incomes', parent: '', nature: 'Income', order: 41 },
+  { name: 'Direct Expenses', parent: '', nature: 'Expense', order: 52 },
+  { name: 'Indirect Expenses', parent: '', nature: 'Expense', order: 51 },
+  { name: 'Duties & Taxes', parent: 'Current Liabilities', nature: 'Liability', order: 22 },
+  { name: 'Current Assets', parent: '', nature: 'Asset', order: 10 },
+  { name: 'Current Liabilities', parent: '', nature: 'Liability', order: 20 },
+  { name: 'Capital Account', parent: '', nature: 'Equity', order: 30 },
+  { name: 'Fixed Assets', parent: '', nature: 'Asset', order: 16 },
+  { name: 'Deposits (Asset)', parent: 'Current Assets', nature: 'Asset', order: 17 },
+  { name: 'Stock-in-Hand', parent: 'Current Assets', nature: 'Asset', order: 14 },
+  { name: 'Reserves & Surplus', parent: 'Capital Account', nature: 'Equity', order: 31 },
+  { name: 'Loans & Advances (Asset)', parent: 'Current Assets', nature: 'Asset', order: 18 },
+  { name: 'Loans (Liability)', parent: '', nature: 'Liability', order: 24 },
+  { name: 'Provisions', parent: 'Current Liabilities', nature: 'Liability', order: 23 }
+];
+
+const TALLY_GROUP_NAME_MAP = {
+  'Current Assets': 'Current Assets',
+  'Cash-in-Hand': 'Cash-in-Hand',
+  'Bank Accounts': 'Bank Accounts',
+  'Sundry Debtors (Receivables)': 'Sundry Debtors',
+  'Sundry Debtors': 'Sundry Debtors',
+  'Inventory & Stock-in-Hand': 'Stock-in-Hand',
+  'Stock-in-Hand': 'Stock-in-Hand',
+  'Input Tax Credit (GST Recoverable)': 'Duties & Taxes',
+  'Fixed Assets': 'Fixed Assets',
+  'Current Liabilities': 'Current Liabilities',
+  'Sundry Creditors (Payables)': 'Sundry Creditors',
+  'Sundry Creditors': 'Sundry Creditors',
+  'Output Tax & Statutory Dues': 'Duties & Taxes',
+  'Duties & Taxes': 'Duties & Taxes',
+  'Capital & Reserves': 'Capital Account',
+  'Capital Account': 'Capital Account',
+  'Direct Revenue & Sales': 'Sales Accounts',
+  'Sales Accounts': 'Sales Accounts',
+  'Indirect Income': 'Indirect Incomes',
+  'Indirect Incomes': 'Indirect Incomes',
+  'Direct Costs & Purchases': 'Purchase Accounts',
+  'Purchase Accounts': 'Purchase Accounts',
+  'Indirect & Operating Expenses': 'Indirect Expenses',
+  'Indirect Expenses': 'Indirect Expenses'
+};
+
+// Explicit opt-in NITI ENTITY TallyPrime Master Preset (verified against live company on port 9000)
+const NITI_TALLY_LEDGER_PRESET = [
+  { name: 'Airtel Payment Bank', group: 'Bank Accounts', nature: 'Asset', subType: 'bank' },
+  { name: 'Bank of Baroda', group: 'Bank Accounts', nature: 'Asset', subType: 'bank' },
+  { name: 'Google Pay Business – Settlement Pending', group: 'Bank Accounts', nature: 'Asset', subType: 'upi_clearing' },
+  { name: 'Kotak Mahindra Bank', group: 'Bank Accounts', nature: 'Asset', subType: 'bank' },
+  { name: 'Capital Account', group: 'Capital Account', nature: 'Equity', subType: 'capital' },
+  { name: "Owner's Drawings", group: 'Capital Account', nature: 'Equity', subType: 'equity' },
+  { name: 'Cash', group: 'Cash-in-Hand', nature: 'Asset', subType: 'cash' },
+  { name: 'CSC Wallet', group: 'Current Assets', nature: 'Asset', subType: 'portal_wallet' },
+  { name: 'Google Pay Business Clearing', group: 'Current Assets', nature: 'Asset', subType: 'upi_clearing' },
+  { name: 'Government Fees Recoverable', group: 'Current Assets', nature: 'Asset', subType: 'govt_recoverable' },
+  { name: 'IRCTC Clearing Ledger', group: 'Current Assets', nature: 'Asset', subType: 'clearing' },
+  { name: 'Learner Licence Government Fee Recoverable', group: 'Current Assets', nature: 'Asset', subType: 'govt_recoverable' },
+  { name: 'NEHU PhD Programme Form Fill-up', group: 'Current Assets', nature: 'Asset', subType: 'govt_recoverable' },
+  { name: 'CSC Customer Settlement', group: 'Current Liabilities', nature: 'Liability', subType: 'clearing_liability' },
+  { name: "Wife's Credit Card Payable", group: 'Current Liabilities', nature: 'Liability', subType: 'general' },
+  { name: 'Post Office RD', group: 'Deposits (Asset)', nature: 'Asset', subType: 'deposit' },
+  { name: 'CSC Service Charges / Cost', group: 'Direct Expenses', nature: 'Expense', subType: 'direct_expense' },
+  { name: 'Input CGST', group: 'Duties & Taxes', nature: 'Asset', subType: 'input_cgst' },
+  { name: 'Input IGST', group: 'Duties & Taxes', nature: 'Asset', subType: 'input_igst' },
+  { name: 'Input SGST', group: 'Duties & Taxes', nature: 'Asset', subType: 'input_sgst' },
+  { name: 'Output CGST', group: 'Duties & Taxes', nature: 'Liability', subType: 'output_cgst' },
+  { name: 'Output IGST', group: 'Duties & Taxes', nature: 'Liability', subType: 'output_igst' },
+  { name: 'Output SGST', group: 'Duties & Taxes', nature: 'Liability', subType: 'output_sgst' },
+  { name: 'TallyPrime Software License', group: 'Fixed Assets', nature: 'Asset', subType: 'fixed_asset' },
+  { name: 'Bank Charges', group: 'Indirect Expenses', nature: 'Expense', subType: 'expense_op' },
+  { name: 'Credit Card EMI', group: 'Indirect Expenses', nature: 'Expense', subType: 'expense_op' },
+  { name: 'Discount', group: 'Indirect Expenses', nature: 'Expense', subType: 'discount' },
+  { name: 'Electricity Expenses', group: 'Indirect Expenses', nature: 'Expense', subType: 'expense_op' },
+  { name: 'Mobile & Internet', group: 'Indirect Expenses', nature: 'Expense', subType: 'expense_op' },
+  { name: 'Payment Gateway Charges', group: 'Indirect Expenses', nature: 'Expense', subType: 'expense_op' },
+  { name: 'Rouding Off', group: 'Indirect Expenses', nature: 'Expense', subType: 'round_off' },
+  { name: 'Agent Commission Income', group: 'Indirect Incomes', nature: 'Income', subType: 'indirect_income' },
+  { name: 'Printing Job Work Purchase', group: 'Purchase Accounts', nature: 'Expense', subType: 'purchase' },
+  { name: 'Purchase Goods', group: 'Purchase Accounts', nature: 'Expense', subType: 'purchase' },
+  { name: 'Purchase Services', group: 'Purchase Accounts', nature: 'Expense', subType: 'purchase' },
+  { name: 'Sales Goods', group: 'Sales Accounts', nature: 'Income', subType: 'sales_goods' },
+  { name: 'Sales Services', group: 'Sales Accounts', nature: 'Income', subType: 'sales_service' },
+  { name: 'CSC Portal Service Assistance', group: 'Sales Accounts', nature: 'Income', subType: 'sales_service' },
+  { name: 'Walk in Customer', group: 'Sundry Debtors', nature: 'Asset', subType: 'debtor' }
+];
+
+function inferNatureFromTallyGroup(groupName) {
+  const g = String(groupName || '').trim().toLowerCase();
+  if (!g) return 'Asset';
+  const match = TALLY_STANDARD_PARENT_GROUPS.find(x => x.name.toLowerCase() === g);
+  if (match) return match.nature;
+  if (g.includes('creditor') || g.includes('liabilit') || g.includes('output') || g.includes('provision') || g.includes('loan')) return 'Liability';
+  if (g.includes('capital') || g.includes('reserve')) return 'Equity';
+  if (g.includes('sales') || g.includes('income')) return 'Income';
+  if (g.includes('purchase') || g.includes('expense')) return 'Expense';
+  return 'Asset';
+}
+
+function resolveTallyGroupName(groupRow, groupsById = {}) {
+  if (!groupRow) return 'Current Assets';
+  if (groupRow.tally_parent_name && !groupRow.is_custom) return groupRow.tally_parent_name;
+  if (TALLY_GROUP_NAME_MAP[groupRow.name]) return TALLY_GROUP_NAME_MAP[groupRow.name];
+  if (groupRow.is_custom) return groupRow.name;
+  if (groupRow.parent_group_id && groupsById[groupRow.parent_group_id]) {
+    return resolveTallyGroupName(groupsById[groupRow.parent_group_id], groupsById);
+  }
+  return groupRow.name || 'Current Assets';
+}
+
+function inferSubTypeFromGroupName(groupName, explicitSubType = '') {
+  if (explicitSubType && explicitSubType !== 'general') return explicitSubType;
+  const g = String(groupName || '').toLowerCase();
+  if (g.includes('debtor')) return 'debtor';
+  if (g.includes('creditor')) return 'creditor';
+  if (g.includes('bank')) return 'bank';
+  if (g.includes('cash')) return 'cash';
+  if (g.includes('sales')) return 'sales_service';
+  if (g.includes('purchase')) return 'purchase';
+  if (g.includes('duties') || g.includes('tax')) return 'tax';
+  return explicitSubType || 'general';
+}
+
+function createCustomLedgerGroup(rawDb, tenantId, payload = {}) {
+  ensureTenantAccountingSetup(rawDb, tenantId);
+  const name = String(payload.name || '').trim();
+  if (name.length < 2) {
+    const err = new Error('Custom group name must be at least 2 characters.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let parentGroup = null;
+  if (payload.parent_group_id) {
+    parentGroup = rawDb.prepare('SELECT * FROM ledger_groups WHERE id = ? AND tenant_id = ?').get(parseInt(payload.parent_group_id, 10), tenantId);
+  }
+  const parentNameInput = String(payload.parent_group_name || payload.tally_parent_name || '').trim();
+  if (!parentGroup && parentNameInput) {
+    parentGroup = rawDb.prepare('SELECT * FROM ledger_groups WHERE tenant_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(tally_parent_name) = LOWER(?)) LIMIT 1')
+      .get(tenantId, parentNameInput, parentNameInput);
+  }
+
+  const allGroups = rawDb.prepare('SELECT * FROM ledger_groups WHERE tenant_id = ?').all(tenantId);
+  const byId = Object.fromEntries(allGroups.map(g => [g.id, g]));
+  const resolvedParentTallyName = parentGroup
+    ? resolveTallyGroupName(parentGroup, byId)
+    : (parentNameInput || 'Primary');
+  const nature = ['Asset', 'Liability', 'Equity', 'Income', 'Expense'].includes(payload.primary_nature)
+    ? payload.primary_nature
+    : (parentGroup ? parentGroup.primary_nature : inferNatureFromTallyGroup(resolvedParentTallyName));
+
+  let code = String(payload.code || '').trim();
+  if (!code) {
+    const maxRow = rawDb.prepare('SELECT COUNT(*) as cnt FROM ledger_groups WHERE tenant_id = ?').get(tenantId);
+    code = `CG-${1500 + (maxRow ? maxRow.cnt : 0) + 1}`;
+    while (rawDb.prepare('SELECT 1 FROM ledger_groups WHERE tenant_id = ? AND code = ?').get(tenantId, code)) {
+      code = `CG-${Math.floor(1600 + Math.random() * 8000)}`;
+    }
+  }
+
+  const displayOrder = parentGroup ? parentGroup.display_order : (inferNatureFromTallyGroup(resolvedParentTallyName) === 'Liability' ? 25 : 60);
+  try {
+    const ins = rawDb.prepare(`
+      INSERT INTO ledger_groups (tenant_id, code, name, primary_nature, parent_group_id, display_order, is_system, tally_parent_name, is_custom)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, 1)
+    `).run(tenantId, code, name, nature, parentGroup ? parentGroup.id : null, displayOrder, resolvedParentTallyName);
+    return rawDb.prepare('SELECT * FROM ledger_groups WHERE id = ? AND tenant_id = ?').get(ins.lastInsertRowid, tenantId);
+  } catch (e) {
+    const err = new Error('Group code or name already exists.');
+    err.statusCode = 409;
+    throw err;
+  }
+}
+
+function createLedgerAccount(rawDb, tenantId, payload = {}) {
+  ensureTenantAccountingSetup(rawDb, tenantId);
+  const accountName = String(payload.account_name || payload.name || '').trim();
+  if (accountName.length < 2) {
+    const err = new Error('Ledger name must be at least 2 characters.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let group = null;
+  if (payload.group_id) {
+    group = rawDb.prepare('SELECT * FROM ledger_groups WHERE id = ? AND tenant_id = ?').get(parseInt(payload.group_id, 10), tenantId);
+  }
+  const requestedGroupName = String(payload.group_name || payload.parent_group || '').trim();
+  if (!group && requestedGroupName) {
+    group = rawDb.prepare('SELECT * FROM ledger_groups WHERE tenant_id = ? AND LOWER(name) = LOWER(?) LIMIT 1')
+      .get(tenantId, requestedGroupName);
+    if (!group) {
+      group = rawDb.prepare('SELECT * FROM ledger_groups WHERE tenant_id = ? AND is_custom = 0 AND LOWER(tally_parent_name) = LOWER(?) LIMIT 1')
+        .get(tenantId, requestedGroupName);
+    }
+    if (!group) {
+      const mappedInternal = Object.entries(TALLY_GROUP_NAME_MAP).find(([, v]) => v.toLowerCase() === requestedGroupName.toLowerCase());
+      if (mappedInternal) {
+        group = rawDb.prepare('SELECT * FROM ledger_groups WHERE tenant_id = ? AND LOWER(name) = LOWER(?) LIMIT 1').get(tenantId, mappedInternal[0]);
+      }
+    }
+    if (!group) {
+      const stdMatch = TALLY_STANDARD_PARENT_GROUPS.find(g => g.name.toLowerCase() === requestedGroupName.toLowerCase());
+      if (stdMatch) {
+        group = createCustomLedgerGroup(rawDb, tenantId, {
+          name: stdMatch.name,
+          primary_nature: stdMatch.nature,
+          tally_parent_name: stdMatch.parent || 'Primary'
+        });
+      }
+    }
+  }
+  if (!group) {
+    const err = new Error('Valid ledger group is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let accountCode = String(payload.account_code || '').trim();
+  if (!accountCode) {
+    const baseNum = parseInt(String(group.code).replace(/\D/g, ''), 10) || 6000;
+    let candidate = baseNum + 50;
+    while (rawDb.prepare('SELECT 1 FROM chart_of_accounts WHERE tenant_id = ? AND account_code = ?').get(tenantId, String(candidate))) {
+      candidate++;
+    }
+    accountCode = String(candidate);
+  }
+
+  const openBal = Math.max(0, Number.isFinite(Number(payload.opening_balance)) ? Number(payload.opening_balance) : 0);
+  const drCr = payload.opening_dr_cr === 'CR' ? 'CR' : 'DR';
+  const tallyLedgerName = String(payload.tally_ledger_name || accountName).trim();
+  const state = payload.state ? String(payload.state).trim() : null;
+  const gstin = payload.gstin ? String(payload.gstin).trim().toUpperCase() : null;
+  const address = String(payload.address || '').trim();
+  const phone = String(payload.phone || '').trim();
+  const subType = inferSubTypeFromGroupName(`${group.name} ${group.tally_parent_name || ''}`, payload.sub_type);
+
+  try {
+    const ins = rawDb.prepare(`
+      INSERT INTO chart_of_accounts (
+        tenant_id, account_code, account_name, group_id, primary_nature, sub_type,
+        opening_balance, opening_dr_cr, is_system, is_active,
+        tally_ledger_name, tally_synced, state, gstin, address, phone
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, 0, ?, ?, ?, ?)
+    `).run(tenantId, accountCode, accountName, group.id, group.primary_nature, subType, openBal, drCr, tallyLedgerName, state, gstin, address, phone);
+
+    return rawDb.prepare(`
+      SELECT coa.*, lg.name as group_name, lg.code as group_code, lg.tally_parent_name, lg.is_custom as group_is_custom
+      FROM chart_of_accounts coa
+      JOIN ledger_groups lg ON coa.group_id = lg.id
+      WHERE coa.id = ? AND coa.tenant_id = ?
+    `).get(ins.lastInsertRowid, tenantId);
+  } catch (e) {
+    const err = new Error('Account code or name already exists.');
+    err.statusCode = 409;
+    throw err;
+  }
+}
+
+function updateLedgerAccount(rawDb, tenantId, ledgerId, payload = {}) {
+  const existing = rawDb.prepare('SELECT * FROM chart_of_accounts WHERE id = ? AND tenant_id = ?').get(ledgerId, tenantId);
+  if (!existing) {
+    const err = new Error('Ledger not found for this tenant.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let group = rawDb.prepare('SELECT * FROM ledger_groups WHERE id = ? AND tenant_id = ?').get(existing.group_id, tenantId);
+  if (payload.group_id && parseInt(payload.group_id, 10) !== existing.group_id) {
+    const newGroup = rawDb.prepare('SELECT * FROM ledger_groups WHERE id = ? AND tenant_id = ?').get(parseInt(payload.group_id, 10), tenantId);
+    if (!newGroup) {
+      const err = new Error('Invalid target ledger group.');
+      err.statusCode = 400;
+      throw err;
+    }
+    group = newGroup;
+  }
+
+  const accountName = payload.account_name !== undefined ? String(payload.account_name).trim() : existing.account_name;
+  if (!accountName || accountName.length < 2) {
+    const err = new Error('Ledger name must be at least 2 characters.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const openBal = payload.opening_balance !== undefined
+    ? Math.max(0, Number.isFinite(Number(payload.opening_balance)) ? Number(payload.opening_balance) : existing.opening_balance)
+    : existing.opening_balance;
+  const drCr = payload.opening_dr_cr ? (payload.opening_dr_cr === 'CR' ? 'CR' : 'DR') : existing.opening_dr_cr;
+  const tallyLedgerName = payload.tally_ledger_name !== undefined ? String(payload.tally_ledger_name).trim() : (existing.tally_ledger_name || accountName);
+  const state = payload.state !== undefined ? (payload.state ? String(payload.state).trim() : null) : existing.state;
+  const gstin = payload.gstin !== undefined ? (payload.gstin ? String(payload.gstin).trim().toUpperCase() : null) : existing.gstin;
+  const address = payload.address !== undefined ? String(payload.address || '').trim() : (existing.address || '');
+  const phone = payload.phone !== undefined ? String(payload.phone || '').trim() : (existing.phone || '');
+
+  try {
+    rawDb.prepare(`
+      UPDATE chart_of_accounts
+      SET account_name = ?, group_id = ?, primary_nature = ?, opening_balance = ?, opening_dr_cr = ?,
+          tally_ledger_name = ?, state = ?, gstin = ?, address = ?, phone = ?
+      WHERE id = ? AND tenant_id = ?
+    `).run(accountName, group.id, group.primary_nature, openBal, drCr, tallyLedgerName || accountName, state, gstin, address, phone, ledgerId, tenantId);
+
+    return rawDb.prepare(`
+      SELECT coa.*, lg.name as group_name, lg.code as group_code, lg.tally_parent_name, lg.is_custom as group_is_custom
+      FROM chart_of_accounts coa
+      JOIN ledger_groups lg ON coa.group_id = lg.id
+      WHERE coa.id = ? AND coa.tenant_id = ?
+    `).get(ledgerId, tenantId);
+  } catch (e) {
+    const err = new Error('Duplicate ledger name.');
+    err.statusCode = 409;
+    throw err;
+  }
+}
+
+function markLedgersSyncedToTally(rawDb, tenantId, ledgerIds = null) {
+  if (Array.isArray(ledgerIds) && ledgerIds.length > 0) {
+    const cleanIds = ledgerIds.map(id => parseInt(id, 10)).filter(n => Number.isFinite(n) && n > 0);
+    if (cleanIds.length === 0) return 0;
+    const placeholders = cleanIds.map(() => '?').join(',');
+    const res = rawDb.prepare(`
+      UPDATE chart_of_accounts
+      SET tally_synced = 1, tally_last_pushed_at = CURRENT_TIMESTAMP, tally_ledger_name = COALESCE(NULLIF(tally_ledger_name, ''), account_name)
+      WHERE tenant_id = ? AND id IN (${placeholders})
+    `).run(tenantId, ...cleanIds);
+    return res.changes;
+  }
+  const res = rawDb.prepare(`
+    UPDATE chart_of_accounts
+    SET tally_synced = 1, tally_last_pushed_at = CURRENT_TIMESTAMP, tally_ledger_name = COALESCE(NULLIF(tally_ledger_name, ''), account_name)
+    WHERE tenant_id = ? AND is_active = 1
+  `).run(tenantId);
+  return res.changes;
+}
+
+function seedNitiTallyLedgerPreset(rawDb, tenantId) {
+  ensureTenantAccountingSetup(rawDb, tenantId);
+  const tallyTopGroups = [
+    { code: '1050', name: 'Deposits (Asset)', nature: 'Asset', order: 17, tallyParent: 'Current Assets' },
+    { code: '5010', name: 'Purchase Accounts', nature: 'Expense', order: 50, tallyParent: 'Purchase Accounts' },
+    { code: '4010', name: 'Sales Accounts', nature: 'Income', order: 40, tallyParent: 'Sales Accounts' },
+    { code: '5200', name: 'Direct Expenses', nature: 'Expense', order: 52, tallyParent: 'Direct Expenses' },
+    { code: '4110', name: 'Indirect Incomes', nature: 'Income', order: 41, tallyParent: 'Indirect Incomes' },
+    { code: '5110', name: 'Indirect Expenses', nature: 'Expense', order: 51, tallyParent: 'Indirect Expenses' },
+    { code: '1310', name: 'Sundry Debtors', nature: 'Asset', order: 13, tallyParent: 'Sundry Debtors' },
+    { code: '2110', name: 'Sundry Creditors', nature: 'Liability', order: 21, tallyParent: 'Sundry Creditors' },
+    { code: '2210', name: 'Duties & Taxes', nature: 'Liability', order: 22, tallyParent: 'Duties & Taxes' },
+    { code: '3010', name: 'Capital Account', nature: 'Equity', order: 30, tallyParent: 'Capital Account' }
+  ];
+
+  let seededGroups = 0;
+  for (const tg of tallyTopGroups) {
+    const existing = rawDb.prepare('SELECT id FROM ledger_groups WHERE tenant_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(tally_parent_name) = LOWER(?))').get(tenantId, tg.name, tg.tallyParent);
+    if (!existing) {
+      rawDb.prepare(`
+        INSERT OR IGNORE INTO ledger_groups (tenant_id, code, name, primary_nature, display_order, is_system, tally_parent_name, is_custom)
+        VALUES (?, ?, ?, ?, ?, 0, ?, 0)
+      `).run(tenantId, tg.code, tg.name, tg.nature, tg.order, tg.tallyParent);
+      seededGroups++;
+    }
+  }
+
+  let seededLedgers = 0;
+  let seq = 7001;
+  for (const item of NITI_TALLY_LEDGER_PRESET) {
+    const exists = rawDb.prepare('SELECT id FROM chart_of_accounts WHERE tenant_id = ? AND LOWER(account_name) = LOWER(?)').get(tenantId, item.name);
+    if (exists) continue;
+    let grp = rawDb.prepare('SELECT * FROM ledger_groups WHERE tenant_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(tally_parent_name) = LOWER(?)) ORDER BY id ASC LIMIT 1')
+      .get(tenantId, item.group, item.group);
+    if (!grp) {
+      const mapped = Object.entries(TALLY_GROUP_NAME_MAP).find(([, v]) => v.toLowerCase() === item.group.toLowerCase());
+      if (mapped) {
+        grp = rawDb.prepare('SELECT * FROM ledger_groups WHERE tenant_id = ? AND LOWER(name) = LOWER(?) LIMIT 1').get(tenantId, mapped[0]);
+      }
+    }
+    if (!grp) continue;
+
+    while (rawDb.prepare('SELECT 1 FROM chart_of_accounts WHERE tenant_id = ? AND account_code = ?').get(tenantId, String(seq))) {
+      seq++;
+    }
+    const drCr = (item.nature === 'Asset' || item.nature === 'Expense') ? 'DR' : 'CR';
+    rawDb.prepare(`
+      INSERT INTO chart_of_accounts (
+        tenant_id, account_code, account_name, group_id, primary_nature, sub_type,
+        opening_balance, opening_dr_cr, is_system, is_active, tally_ledger_name, tally_synced
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, 1, ?, 0)
+    `).run(tenantId, String(seq), item.name, grp.id, grp.primary_nature, item.subType || 'general', drCr, item.name);
+    seq++;
+    seededLedgers++;
+  }
+
+  return { seededGroups, seededLedgers, totalPreset: NITI_TALLY_LEDGER_PRESET.length };
 }
 
 function getIndianFiscalYearRange(dateStr) {
@@ -1298,5 +1735,14 @@ module.exports = {
   computeBalanceSheet,
   computeCashFlow,
   computeReceivablesPayablesAging,
-  backfillTenantTransactions
+  backfillTenantTransactions,
+  TALLY_STANDARD_PARENT_GROUPS,
+  TALLY_GROUP_NAME_MAP,
+  NITI_TALLY_LEDGER_PRESET,
+  resolveTallyGroupName,
+  createCustomLedgerGroup,
+  createLedgerAccount,
+  updateLedgerAccount,
+  markLedgersSyncedToTally,
+  seedNitiTallyLedgerPreset
 };

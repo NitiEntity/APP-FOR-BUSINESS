@@ -20,6 +20,8 @@ const {
   buildReceiptVoucherXml,
   buildSupplierPaymentVoucherXml,
   buildContraGPaySettlementXml,
+  buildLedgerMastersExportXml,
+  buildCombinedMasterAndVoucherXml,
   wrapInTallyEnvelope,
   generateTallyMastersXml,
   sendToTally,
@@ -129,7 +131,13 @@ const {
   computeProfitAndLoss,
   computeBalanceSheet,
   computeCashFlow,
-  computeReceivablesPayablesAging
+  computeReceivablesPayablesAging,
+  TALLY_STANDARD_PARENT_GROUPS,
+  createCustomLedgerGroup,
+  createLedgerAccount,
+  updateLedgerAccount,
+  markLedgersSyncedToTally,
+  seedNitiTallyLedgerPreset
 } = require('./accountingEngine');
 
 const {
@@ -641,6 +649,9 @@ function getRequiredModuleForRoute(pathname) {
   }
   if (
     pathname === '/api/accounting/coa' ||
+    pathname.startsWith('/api/accounting/coa/') ||
+    pathname === '/api/accounting/ledger-groups' ||
+    pathname.startsWith('/api/accounting/ledgers/') ||
     pathname === '/api/accounting/periods' ||
     pathname.startsWith('/api/accounting/journals') ||
     pathname === '/api/accounting/notes' ||
@@ -689,6 +700,9 @@ function getRequiredRoleForRoute(pathname, method) {
   if (pathname.startsWith('/api/accounting/conflicts')) return 'manager';
   if (
     pathname === '/api/accounting/coa' ||
+    pathname.startsWith('/api/accounting/coa/') ||
+    pathname === '/api/accounting/ledger-groups' ||
+    pathname.startsWith('/api/accounting/ledgers/') ||
     pathname === '/api/accounting/periods' ||
     pathname.startsWith('/api/accounting/journals') ||
     pathname === '/api/accounting/notes' ||
@@ -2481,10 +2495,15 @@ const server = http.createServer(async (req, res) => {
         resolveOrCreatePeriod(rawDb, currentUser.tenant_id, invoiceDate, Boolean(b.allow_soft_locked_override && hasPermission(currentUser, 'admin')));
       }
       const customerName = b.customer_name || settings.default_customer || 'Walk in Customer';
-      const customerPhone = b.customer_phone || '';
-      const customerGstin = b.customer_gstin || '';
+      let matchedPartyLedger = null;
+      try {
+        matchedPartyLedger = rawDb.prepare('SELECT state, gstin, phone FROM chart_of_accounts WHERE tenant_id = ? AND LOWER(account_name) = LOWER(?) AND is_active = 1 LIMIT 1')
+          .get(currentUser.tenant_id, customerName);
+      } catch (_) {}
+      const customerPhone = b.customer_phone || (matchedPartyLedger && matchedPartyLedger.phone) || '';
+      const customerGstin = b.customer_gstin || (matchedPartyLedger && matchedPartyLedger.gstin) || '';
       const businessState = settings.state_name || 'Assam';
-      const customerState = b.customer_state || businessState;
+      const customerState = b.customer_state || (matchedPartyLedger && matchedPartyLedger.state) || businessState;
       const pricingTypeInput = String(b.pricing_type || '').toLowerCase() === 'exclusive' ? 'exclusive' : 'inclusive';
       const paymentMode = b.payment_mode || 'Cash';
       const bankAccount = b.bank_account || settings.bank_ledger || 'Bank of Baroda';
@@ -8557,35 +8576,235 @@ const server = http.createServer(async (req, res) => {
       ensureTenantAccountingSetup(rawDb, currentUser.tenant_id);
       const groups = rawDb.prepare('SELECT * FROM ledger_groups WHERE tenant_id = ? ORDER BY display_order ASC, code ASC').all(currentUser.tenant_id);
       const accounts = rawDb.prepare(`
-        SELECT coa.*, lg.name as group_name, lg.code as group_code
+        SELECT coa.*, lg.name as group_name, lg.code as group_code, lg.tally_parent_name, lg.is_custom as group_is_custom
         FROM chart_of_accounts coa
         JOIN ledger_groups lg ON coa.group_id = lg.id
         WHERE coa.tenant_id = ? AND coa.is_active = 1
         ORDER BY lg.display_order ASC, coa.account_code ASC
       `).all(currentUser.tenant_id);
-      return sendJson(res, 200, { success: true, groups, accounts });
+      return sendJson(res, 200, { success: true, groups, accounts, standardParentGroups: TALLY_STANDARD_PARENT_GROUPS });
     }
 
     if (pathname === '/api/accounting/coa' && method === 'POST') {
       ensureTenantAccountingSetup(rawDb, currentUser.tenant_id);
       const b = await parseBody(req);
-      const groupId = parseInt(b.group_id, 10);
-      const group = rawDb.prepare('SELECT * FROM ledger_groups WHERE id = ? AND tenant_id = ?').get(groupId, currentUser.tenant_id);
-      if (!group) return sendJson(res, 400, { success: false, error: 'Valid ledger group is required.' });
-      const accountName = String(b.account_name || '').trim();
-      const accountCode = String(b.account_code || '').trim() || String(Math.floor(6000 + Math.random() * 3000));
-      if (!accountName || accountName.length < 2) return sendJson(res, 400, { success: false, error: 'Account name required.' });
-      const openBal = Math.max(0, parseFloat(b.opening_balance) || 0);
-      const drCr = b.opening_dr_cr === 'CR' ? 'CR' : 'DR';
       try {
-        const ins = rawDb.prepare(`
-          INSERT INTO chart_of_accounts (tenant_id, account_code, account_name, group_id, primary_nature, sub_type, opening_balance, opening_dr_cr, is_system, is_active)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1)
-        `).run(currentUser.tenant_id, accountCode, accountName, group.id, group.primary_nature, b.sub_type || 'general', openBal, drCr);
-        logAudit(db, currentUser, 'CREATE_ACCOUNT_LEDGER', 'chart_of_accounts', ins.lastInsertRowid, { accountCode, accountName, group: group.name }, req);
-        return sendJson(res, 201, { success: true, id: ins.lastInsertRowid, accountCode });
+        const ledger = createLedgerAccount(rawDb, currentUser.tenant_id, b);
+        logAudit(db, currentUser, 'CREATE_ACCOUNT_LEDGER', 'chart_of_accounts', ledger.id, {
+          accountCode: ledger.account_code, accountName: ledger.account_name, group: ledger.group_name
+        }, req);
+        return sendJson(res, 201, { success: true, id: ledger.id, accountCode: ledger.account_code, ledger });
       } catch (err) {
-        return sendJson(res, 409, { success: false, error: 'Account code or name already exists.' });
+        return sendJson(res, err.statusCode || 400, { success: false, error: err.message });
+      }
+    }
+
+    if (pathname.startsWith('/api/accounting/coa/') && method === 'PUT') {
+      ensureTenantAccountingSetup(rawDb, currentUser.tenant_id);
+      const ledgerId = parseInt(pathname.split('/')[4], 10);
+      if (!ledgerId) return sendJson(res, 400, { success: false, error: 'Valid ledger ID required' });
+      const b = await parseBody(req);
+      try {
+        const ledger = updateLedgerAccount(rawDb, currentUser.tenant_id, ledgerId, b);
+        logAudit(db, currentUser, 'UPDATE_ACCOUNT_LEDGER', 'chart_of_accounts', ledger.id, b, req);
+        return sendJson(res, 200, { success: true, ledger });
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { success: false, error: err.message });
+      }
+    }
+
+    if (pathname === '/api/accounting/ledger-groups' && method === 'GET') {
+      ensureTenantAccountingSetup(rawDb, currentUser.tenant_id);
+      const groups = rawDb.prepare('SELECT * FROM ledger_groups WHERE tenant_id = ? ORDER BY display_order ASC, code ASC').all(currentUser.tenant_id);
+      return sendJson(res, 200, { success: true, groups, standardParentGroups: TALLY_STANDARD_PARENT_GROUPS });
+    }
+
+    if (pathname === '/api/accounting/ledger-groups' && method === 'POST') {
+      ensureTenantAccountingSetup(rawDb, currentUser.tenant_id);
+      const b = await parseBody(req);
+      try {
+        const group = createCustomLedgerGroup(rawDb, currentUser.tenant_id, b);
+        logAudit(db, currentUser, 'CREATE_CUSTOM_LEDGER_GROUP', 'ledger_groups', group.id, { name: group.name, parent: group.tally_parent_name }, req);
+        return sendJson(res, 201, { success: true, group });
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { success: false, error: err.message });
+      }
+    }
+
+    if (pathname === '/api/accounting/ledgers/seed-preset' && method === 'POST') {
+      try {
+        const result = seedNitiTallyLedgerPreset(rawDb, currentUser.tenant_id);
+        logAudit(db, currentUser, 'SEED_TALLY_LEDGER_PRESET', 'chart_of_accounts', currentUser.tenant_id, result, req);
+        return sendJson(res, 200, { success: true, ...result });
+      } catch (err) {
+        return sendJson(res, 500, { success: false, error: err.message });
+      }
+    }
+
+    if (pathname === '/api/accounting/ledgers/export-xml' && (method === 'GET' || method === 'POST')) {
+      ensureTenantAccountingSetup(rawDb, currentUser.tenant_id);
+      const b = method === 'POST' ? await parseBody(req) : {};
+      const includeVouchers = parsedUrl.query.include_vouchers === '1' || b.include_vouchers === true;
+      const markSynced = parsedUrl.query.mark_synced === '1' || b.mark_synced === true;
+      const downloadMode = parsedUrl.query.download === '1';
+
+      const ledgerIdsFilter = Array.isArray(b.ledger_ids)
+        ? b.ledger_ids.map(x => parseInt(x, 10)).filter(n => Number.isFinite(n))
+        : (parsedUrl.query.ledger_ids ? String(parsedUrl.query.ledger_ids).split(',').map(x => parseInt(x, 10)).filter(n => Number.isFinite(n)) : null);
+
+      const settings = db.prepare('SELECT * FROM settings WHERE id = 1').get() || {};
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
+      const exportSettings = { ...settings, tally_company: tallyCfg.tallyCompany || settings.shop_name || 'NITI ENTITY' };
+
+      const groups = rawDb.prepare('SELECT * FROM ledger_groups WHERE tenant_id = ? ORDER BY display_order ASC, code ASC').all(currentUser.tenant_id);
+      let ledgers = rawDb.prepare(`
+        SELECT coa.*, lg.name as group_name, lg.tally_parent_name, lg.is_custom as group_is_custom
+        FROM chart_of_accounts coa
+        JOIN ledger_groups lg ON coa.group_id = lg.id
+        WHERE coa.tenant_id = ? AND coa.is_active = 1
+        ORDER BY lg.display_order ASC, coa.account_code ASC
+      `).all(currentUser.tenant_id);
+
+      if (ledgerIdsFilter && ledgerIdsFilter.length > 0) {
+        const set = new Set(ledgerIdsFilter);
+        ledgers = ledgers.filter(l => set.has(l.id));
+      }
+
+      let xml = '';
+      if (includeVouchers) {
+        const recentSales = db.prepare('SELECT * FROM sales WHERE is_demo = 0 ORDER BY id DESC LIMIT 50').all();
+        const recentPurchases = db.prepare('SELECT * FROM purchases WHERE is_demo = 0 ORDER BY id DESC LIMIT 50').all();
+        let voucherMsgs = '';
+        for (const s of recentSales) {
+          const sItems = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(s.id);
+          voucherMsgs += buildSaleVoucherXml(s, exportSettings, sItems, db);
+        }
+        for (const p of recentPurchases) {
+          voucherMsgs += buildPurchaseVoucherXml(p, exportSettings);
+        }
+        xml = buildCombinedMasterAndVoucherXml(groups, ledgers, voucherMsgs, exportSettings);
+      } else {
+        xml = buildLedgerMastersExportXml(groups, ledgers, exportSettings);
+      }
+
+      const createCount = ledgers.filter(l => !l.tally_synced).length;
+      const alterCount = ledgers.filter(l => l.tally_synced).length;
+
+      if (markSynced && ledgers.length > 0) {
+        markLedgersSyncedToTally(rawDb, currentUser.tenant_id, ledgers.map(l => l.id));
+      }
+
+      const filename = `${(exportSettings.tally_company || 'tally').replace(/[^a-zA-Z0-9_-]+/g, '_')}_${includeVouchers ? 'masters_vouchers' : 'ledger_masters'}.xml`;
+      if (downloadMode) {
+        res.writeHead(200, {
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${filename}"`
+        });
+        res.end(xml);
+        return;
+      }
+      return sendJson(res, 200, {
+        success: true,
+        xml,
+        filename,
+        ledgerCount: ledgers.length,
+        createCount,
+        alterCount
+      });
+    }
+
+    if (pathname === '/api/accounting/ledgers/push-to-tally' && method === 'POST') {
+      ensureTenantAccountingSetup(rawDb, currentUser.tenant_id);
+      const b = await parseBody(req);
+      const settings = db.prepare('SELECT * FROM settings WHERE id = 1').get() || {};
+      const tallyCfg = resolveTenantTallyConfig(rawDb, db, currentUser.tenant_id);
+      const exportSettings = { ...settings, tally_company: tallyCfg.tallyCompany || settings.shop_name || 'NITI ENTITY' };
+
+      const groups = rawDb.prepare('SELECT * FROM ledger_groups WHERE tenant_id = ? ORDER BY display_order ASC, code ASC').all(currentUser.tenant_id);
+      let ledgers = rawDb.prepare(`
+        SELECT coa.*, lg.name as group_name, lg.tally_parent_name, lg.is_custom as group_is_custom
+        FROM chart_of_accounts coa
+        JOIN ledger_groups lg ON coa.group_id = lg.id
+        WHERE coa.tenant_id = ? AND coa.is_active = 1
+        ORDER BY lg.display_order ASC, coa.account_code ASC
+      `).all(currentUser.tenant_id);
+
+      const ledgerIdsFilter = Array.isArray(b.ledger_ids)
+        ? b.ledger_ids.map(x => parseInt(x, 10)).filter(n => Number.isFinite(n))
+        : null;
+      if (ledgerIdsFilter && ledgerIdsFilter.length > 0) {
+        const set = new Set(ledgerIdsFilter);
+        ledgers = ledgers.filter(l => set.has(l.id));
+      }
+
+      const xml = buildLedgerMastersExportXml(groups, ledgers, exportSettings);
+      const resTally = await sendToTally(xml, tallyCfg.tallyUrl);
+      if (resTally.success) {
+        const syncedCount = markLedgersSyncedToTally(rawDb, currentUser.tenant_id, ledgers.map(l => l.id));
+        logAudit(db, currentUser, 'PUSH_LEDGER_MASTERS_TALLY', 'chart_of_accounts', currentUser.tenant_id, { syncedCount, tallyUrl: tallyCfg.tallyUrl }, req);
+        return sendJson(res, 200, { ...resTally, syncedCount });
+      }
+      return sendJson(res, 200, resTally);
+    }
+
+    if (pathname === '/api/accounting/party-ledgers' && method === 'GET') {
+      ensureTenantAccountingSetup(rawDb, currentUser.tenant_id);
+      const filterType = String(parsedUrl.query.type || 'all').toLowerCase();
+      const rows = rawDb.prepare(`
+        SELECT coa.id, coa.account_code, coa.account_name, coa.primary_nature, coa.sub_type,
+               coa.state, coa.gstin, coa.phone, coa.address, coa.tally_synced,
+               lg.id as group_id, lg.name as group_name, lg.tally_parent_name
+        FROM chart_of_accounts coa
+        JOIN ledger_groups lg ON coa.group_id = lg.id
+        WHERE coa.tenant_id = ? AND coa.is_active = 1
+        ORDER BY coa.account_name ASC
+      `).all(currentUser.tenant_id);
+
+      let filtered = rows;
+      if (filterType === 'debtor') {
+        filtered = rows.filter(r => r.sub_type === 'debtor' || /debtor/i.test(r.group_name) || /debtor/i.test(r.tally_parent_name || ''));
+      } else if (filterType === 'creditor') {
+        filtered = rows.filter(r => r.sub_type === 'creditor' || /creditor/i.test(r.group_name) || /creditor/i.test(r.tally_parent_name || ''));
+      }
+      return sendJson(res, 200, { success: true, ledgers: filtered });
+    }
+
+    if (pathname === '/api/accounting/quick-ledger' && method === 'POST') {
+      ensureTenantAccountingSetup(rawDb, currentUser.tenant_id);
+      const b = await parseBody(req);
+      try {
+        const defaultGroup = b.party_type === 'creditor' ? 'Sundry Creditors' : 'Sundry Debtors';
+        const ledger = createLedgerAccount(rawDb, currentUser.tenant_id, {
+          ...b,
+          group_name: b.group_id ? undefined : (b.group_name || defaultGroup)
+        });
+        if (ledger.sub_type === 'debtor' || /debtor/i.test(ledger.group_name || '')) {
+          try {
+            const existingCust = db.prepare('SELECT id FROM customers WHERE LOWER(name) = LOWER(?) LIMIT 1').get(ledger.account_name);
+            if (existingCust) {
+              db.prepare(`
+                UPDATE customers
+                SET phone = COALESCE(NULLIF(?, ''), phone),
+                    gstin = COALESCE(NULLIF(?, ''), gstin),
+                    location = COALESCE(NULLIF(?, ''), location)
+                WHERE id = ?
+              `).run(ledger.phone || '', ledger.gstin || '', ledger.state || '', existingCust.id);
+            } else {
+              db.prepare(`
+                INSERT INTO customers (name, phone, gstin, location)
+                VALUES (?, ?, ?, ?)
+              `).run(ledger.account_name, ledger.phone || '', ledger.gstin || '', ledger.state || 'Assam');
+            }
+          } catch (syncErr) {
+            console.warn('[QuickLedger] Customer sync warning:', syncErr.message);
+          }
+        }
+        logAudit(db, currentUser, 'QUICK_CREATE_PARTY_LEDGER', 'chart_of_accounts', ledger.id, {
+          accountName: ledger.account_name, group: ledger.group_name
+        }, req);
+        return sendJson(res, 201, { success: true, ledger });
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { success: false, error: err.message });
       }
     }
 
