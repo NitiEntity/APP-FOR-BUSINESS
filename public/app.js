@@ -1266,10 +1266,11 @@ async function loadServices() {
     const purItemSel = document.getElementById('pur-service-id');
 
     if (sel) {
-      sel.innerHTML = '<option value="">-- Choose Goods or Online Portal Service --</option>' +
+      sel.innerHTML = '<option value="">-- Choose Master Service / Goods Item --</option>' +
         servicesList.map(s => {
-          const typeBadge = s.item_type === 'good' ? `📦 [Goods: ${s.stock_quantity || 0} ${s.unit || 'Pcs'}]` : '🌐 [Service]';
-          return `<option value="${s.id}">${s.name} ${typeBadge} - ₹${s.default_gross_price}</option>`;
+          const typeBadge = s.item_type === 'good' ? `[Goods: ${s.stock_quantity || 0} ${s.unit || 'Pcs'}]` : '[Service]';
+          const hsnTag = s.hsn_pending_verification ? ' [HSN Pending]' : ` [${s.sac_code || ''}]`;
+          return `<option value="${s.id}">${escapeHtml(s.name)} ${typeBadge}${hsnTag} - Rs.${s.default_gross_price}</option>`;
         }).join('');
       if (servicesList.length > 0 && !sel.value) {
         sel.selectedIndex = 1;
@@ -1277,10 +1278,16 @@ async function loadServices() {
       }
     }
 
+    const posDatalist = document.getElementById('pos-catalogue-datalist');
+    const purDatalist = document.getElementById('pur-catalogue-datalist');
+    const dlHtml = servicesList.map(s => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.category || '')} | ${escapeHtml(s.sac_code || '')} | ${s.gst_rate}%</option>`).join('');
+    if (posDatalist) posDatalist.innerHTML = dlHtml;
+    if (purDatalist) purDatalist.innerHTML = dlHtml;
+
     if (purItemSel) {
-      purItemSel.innerHTML = '<option value="">-- Select Inventory Item to Inward --</option>' +
-        servicesList.filter(s => s.item_type === 'good').map(s => 
-          `<option value="${s.id}" data-cost="${s.purchase_price || 0}" data-unit="${s.unit || 'Pcs'}">${s.name} (Stock: ${s.stock_quantity || 0} ${s.unit || 'Pcs'})</option>`
+      purItemSel.innerHTML = '<option value="">-- Choose Master Catalogue Item (Goods / Service) --</option>' +
+        servicesList.map(s =>
+          `<option value="${s.id}" data-cost="${s.purchase_price || s.default_gross_price || 0}" data-gst="${s.gst_rate ?? 18}" data-type="${s.item_type || 'service'}" data-unit="${escapeHtml(s.unit || 'Pcs')}">${escapeHtml(s.name)} [${s.item_type === 'good' ? 'Goods' : 'Service'} | ${escapeHtml(s.sac_code || '')}]</option>`
         ).join('');
     }
 
@@ -1294,6 +1301,48 @@ async function loadServices() {
   } catch (err) {
     console.error('Failed to load services:', err);
   }
+}
+
+function onPosSearchItemSelect() {
+  const val = String(document.getElementById('pos-item-search')?.value || '').trim().toLowerCase();
+  if (!val) return;
+  const match = servicesList.find(s => s.name.toLowerCase() === val || String(s.sac_code || '').toLowerCase() === val)
+    || servicesList.find(s => s.name.toLowerCase().includes(val));
+  const sel = document.getElementById('sel-service');
+  if (match && sel) {
+    sel.value = String(match.id);
+    onServiceSelected();
+  }
+}
+
+function onPurchaseMasterItemSearch() {
+  const val = String(document.getElementById('pur-item-search')?.value || '').trim().toLowerCase();
+  if (!val) return;
+  const match = servicesList.find(s => s.name.toLowerCase() === val || String(s.sac_code || '').toLowerCase() === val)
+    || servicesList.find(s => s.name.toLowerCase().includes(val));
+  const sel = document.getElementById('pur-service-id');
+  if (match && sel) {
+    sel.value = String(match.id);
+    onPurchaseCatalogueSelected();
+  }
+}
+
+function onPurchaseCatalogueSelected() {
+  const sel = document.getElementById('pur-service-id');
+  const id = parseInt(sel?.value || '', 10);
+  const item = servicesList.find(s => s.id === id);
+  if (!item) return;
+  const gstEl = document.getElementById('pur-gst-rate');
+  if (gstEl && Number.isFinite(Number(item.gst_rate))) {
+    gstEl.value = String(item.gst_rate);
+    if (typeof recalcPurchase === 'function') recalcPurchase();
+  }
+  const catEl = document.getElementById('pur-category');
+  if (catEl) {
+    catEl.value = item.item_type === 'good' ? 'Purchase Goods' : 'Purchase Services';
+  }
+  const unitEl = document.getElementById('pur-item-unit');
+  if (unitEl && item.unit) unitEl.value = item.unit;
 }
 
 function onServiceSelected() {
@@ -6328,6 +6377,7 @@ function filterItemsByCurrentCategory(items) {
   if (currentItemFilter === 'all') return items;
   if (currentItemFilter === 'goods') return items.filter(x => x.item_type === 'good');
   if (currentItemFilter === 'services') return items.filter(x => x.item_type === 'service');
+  if (currentItemFilter === 'pending-hsn') return items.filter(x => x.hsn_pending_verification === 1 || String(x.sac_code || '').toUpperCase() === 'PENDING');
   if (currentItemFilter === 'low-stock') return items.filter(x => x.item_type === 'good' && x.stock_quantity <= x.min_stock_alert);
   return items.filter(x => x.category === currentItemFilter);
 }
@@ -6392,17 +6442,28 @@ function renderInventoryTable(items) {
       ? Math.round(((item.default_gross_price - item.purchase_price) / item.default_gross_price) * 100)
       : (isGood ? 0 : 80);
 
+    const pendingHsnBadge = (item.hsn_pending_verification === 1 || String(item.sac_code || '').toUpperCase() === 'PENDING')
+      ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-300 dark:border-rose-700">Pending HSN Verification</span>`
+      : '';
+    const caNoteBadge = item.ca_verify_note && !pendingHsnBadge
+      ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-300 dark:border-amber-700" title="${escapeHtml(item.ca_verify_note)}">CA Note: ${escapeHtml(item.ca_verify_note)}</span>`
+      : '';
+
     return `
       <tr class="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition border-b border-slate-100 dark:border-slate-800/70">
         <td class="py-3 px-4">
           <div class="flex items-center space-x-2">
             ${typeBadge}
             <div>
-              <div class="font-bold text-slate-800 dark:text-slate-100 text-xs sm:text-sm">${item.name}</div>
-              <div class="text-[11px] text-slate-400 dark:text-slate-500 flex items-center space-x-2">
-                <span>${item.category || 'General'}</span>
+              <div class="font-bold text-slate-800 dark:text-slate-100 text-xs sm:text-sm flex flex-wrap items-center gap-1.5">
+                <span>${escapeHtml(item.name)}</span>
+                ${pendingHsnBadge}
+                ${caNoteBadge}
+              </div>
+              <div class="text-[11px] text-slate-400 dark:text-slate-500 flex flex-wrap items-center gap-1.5">
+                <span>${escapeHtml(item.category || 'General')}${item.sub_category ? ` / ${escapeHtml(item.sub_category)}` : ''}</span>
                 <span>&bull;</span>
-                <span class="font-mono">${isGood ? 'HSN' : 'SAC'}: ${item.sac_code || '-'}</span>
+                <span class="font-mono">${isGood ? 'HSN' : 'SAC'}: ${escapeHtml(item.sac_code || '-')}</span>
                 <span>&bull;</span>
                 <span>GST ${item.gst_rate}%</span>
               </div>
@@ -6413,7 +6474,10 @@ function renderInventoryTable(items) {
           ${stockBadge}
         </td>
         <td class="py-3 px-3">
-          <span class="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm">₹${Number(item.default_gross_price).toFixed(2)}</span>
+          <div class="flex items-center space-x-1">
+            <span class="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm">&#8377;${Number(item.default_gross_price).toFixed(2)}</span>
+            <button type="button" onclick="quickEditItemPrice(${item.id}, ${Number(item.default_gross_price)})" title="Edit Default Price" class="text-[10px] px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-indigo-100 text-indigo-600 dark:text-cyan-400">Edit Price</button>
+          </div>
           <span class="text-[10px] text-slate-400 block">incl. GST</span>
         </td>
         <td class="py-3 px-3">
@@ -6575,6 +6639,9 @@ function editInventoryItem(itemId) {
   document.getElementById('item-min-stock').value = item.min_stock_alert || 5;
   document.getElementById('item-unit').value = item.unit || 'Pcs';
   document.getElementById('item-category').value = item.category || 'General';
+  if (document.getElementById('item-sub-category')) document.getElementById('item-sub-category').value = item.sub_category || '';
+  if (document.getElementById('item-notes')) document.getElementById('item-notes').value = item.notes || '';
+  if (document.getElementById('item-pass-through')) document.getElementById('item-pass-through').checked = Boolean(item.is_pass_through);
 
   const typeRadio = document.querySelector(`input[name="modal-item-type"][value="${item.item_type || 'service'}"]`);
   if (typeRadio) typeRadio.checked = true;
@@ -6599,7 +6666,10 @@ async function handleSaveItemForm(e) {
     min_stock_alert: parseFloat(document.getElementById('item-min-stock').value) || 5,
     unit: document.getElementById('item-unit').value.trim() || (isGood ? 'Pcs' : 'Service'),
     item_type: isGood ? 'good' : 'service',
-    category: document.getElementById('item-category').value.trim() || 'General'
+    category: document.getElementById('item-category').value.trim() || 'General',
+    sub_category: document.getElementById('item-sub-category')?.value.trim() || '',
+    notes: document.getElementById('item-notes')?.value.trim() || '',
+    is_pass_through: document.getElementById('item-pass-through')?.checked ? 1 : 0
   };
 
   try {
@@ -6623,6 +6693,105 @@ async function handleSaveItemForm(e) {
   } catch (err) {
     showToast('Network error saving item', 'error');
   }
+}
+
+async function quickEditItemPrice(itemId, currentPrice) {
+  const input = prompt('Enter new Default Selling Price (editable per transaction too):', String(currentPrice ?? 0));
+  if (input === null) return;
+  const parsed = parseFloat(input);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    showToast('Enter a valid non-negative price', 'error');
+    return;
+  }
+  const res = await fetch(`/api/catalogue/${itemId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ default_gross_price: parsed })
+  });
+  const data = await res.json();
+  if (data.success) {
+    showToast(`Default selling price updated to Rs.${parsed.toFixed(2)}`, 'success');
+    await Promise.all([loadServices(), loadItemsInventory()]);
+  } else {
+    showToast(data.error || 'Price update failed', 'error');
+  }
+}
+
+async function seedUnifiedCataloguePreset() {
+  try {
+    const res = await fetch('/api/catalogue/seed-preset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`Seeded ${data.seededCount} items (${data.existingCount} already existed)`, 'success');
+      await Promise.all([loadServices(), loadItemsInventory()]);
+    } else {
+      showToast(data.error || 'Seed failed', 'error');
+    }
+  } catch (err) {
+    showToast('Seed error: ' + err.message, 'error');
+  }
+}
+
+function openBulkRecategorizeModal() {
+  document.getElementById('bulk-recategorize-modal')?.classList.remove('hidden');
+}
+
+function closeBulkRecategorizeModal() {
+  document.getElementById('bulk-recategorize-modal')?.classList.add('hidden');
+}
+
+async function handleBulkRecategorizeSubmit(e) {
+  e.preventDefault();
+  const fromSac = document.getElementById('br-from-sac')?.value.trim();
+  const toSac = document.getElementById('br-to-sac')?.value.trim();
+  const gstRaw = document.getElementById('br-new-gst')?.value.trim();
+  const newCat = document.getElementById('br-new-category')?.value.trim();
+  const reason = document.getElementById('br-reason')?.value.trim();
+
+  const res = await fetch('/api/catalogue/bulk-recategorize', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from_sac_code: fromSac,
+      to_sac_code: toSac || undefined,
+      new_gst_rate: gstRaw !== '' ? Number(gstRaw) : undefined,
+      new_category: newCat || undefined,
+      reason: reason || 'Bulk SAC/HSN update (future entries only)'
+    })
+  });
+  const data = await res.json();
+  if (data.success) {
+    showToast(`Updated ${data.updatedCount} items for future entries (history preserved)`, 'success');
+    closeBulkRecategorizeModal();
+    await Promise.all([loadServices(), loadItemsInventory()]);
+  } else {
+    showToast(data.error || 'Bulk re-categorize failed', 'error');
+  }
+}
+
+async function downloadGstCsv(reportType = 'gstr1') {
+  const fromDate = document.getElementById('gst-from-date')?.value || '';
+  const toDate = document.getElementById('gst-to-date')?.value || '';
+  const ep = reportType === 'gstr3b' ? '/api/reports/gstr3b' : '/api/reports/gstr1';
+  const res = await fetch(`${ep}?from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}&format=csv`);
+  if (!res.ok) {
+    showToast('Failed to export GST CSV', 'error');
+    return;
+  }
+  const csv = await res.text();
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${reportType.toUpperCase()}_${fromDate || 'all'}_to_${toDate || 'now'}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(a.href);
+  showToast(`Exported ${reportType.toUpperCase()} CSV`, 'success');
 }
 
 // ==============================================================

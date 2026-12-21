@@ -11,7 +11,8 @@ const SUITES = [
   { name: '07 Tier-1 Platform Governance & Consent Grants (Phase 5)', file: './platform/phase5_governance.test.js' },
   { name: '08 Commercial SaaS Billing & Webhook Security (Phase 6)', file: './commercial/phase6_saas_billing.test.js' },
   { name: '09 Pre-Deploy Docker Audit & Backup Restore DR', file: './recovery/predeploy_and_backup_restore.test.js' },
-  { name: '10 Live DB Read-Only Guard & Git Hygiene', file: './integration/live_db_safety_check.test.js' }
+  { name: '10 Live DB Read-Only Guard & Git Hygiene', file: './integration/live_db_safety_check.test.js' },
+  { name: '11 Unified Catalogue, Bulk SAC Re-categorize & GSTR-1/3B (Phase N)', file: './accounting/phase_n_unified_catalogue_gstr.test.js' }
 ];
 
 async function main() {

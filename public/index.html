@@ -912,8 +912,16 @@
                 </button>
               </div>
 
+              <!-- Searchable Master Catalogue Picker -->
+              <div class="pt-1">
+                <input type="text" id="pos-item-search" list="pos-catalogue-datalist" autocomplete="off"
+                       onchange="onPosSearchItemSelect()" oninput="onPosSearchItemSelect()"
+                       placeholder="Search Master Catalogue (Name, HSN/SAC, Category)..."
+                       class="w-full text-xs px-3 py-1.5 mb-2 border border-indigo-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
+                <datalist id="pos-catalogue-datalist"></datalist>
+              </div>
               <!-- Main Dropdown Item Picker -->
-              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
                 <div class="sm:col-span-6">
                   <select id="sel-service" onchange="onServiceSelected()" class="w-full text-xs sm:text-sm px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-medium">
                     <option value="">-- Choose Goods or Service Item --</option>
@@ -1165,21 +1173,28 @@
         <!-- Filter Tabs / Pills -->
         <div class="flex items-center space-x-1.5 overflow-x-auto text-xs font-semibold py-1">
           <button onclick="setItemCategoryFilter('all', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-indigo-600 dark:bg-cyan-600 text-white transition">All Items</button>
-          <button onclick="setItemCategoryFilter('goods', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">📦 Goods (Stationery)</button>
-          <button onclick="setItemCategoryFilter('services', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">🌐 Services (Portal)</button>
-          <button onclick="setItemCategoryFilter('Paper & Printing', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">📄 Paper &amp; Printing</button>
-          <button onclick="setItemCategoryFilter('Stationery & Pens', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">✒️ Pens &amp; Writing</button>
-          <button onclick="setItemCategoryFilter('Files & Folders', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">📁 Files &amp; Covers</button>
-          <button onclick="setItemCategoryFilter('Office Supplies', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">📎 Office Supplies</button>
-          <button onclick="setItemCategoryFilter('low-stock', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-amber-600 dark:text-amber-400 hover:bg-amber-100 transition">⚠️ Low Stock Only</button>
+          <button onclick="setItemCategoryFilter('goods', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Goods</button>
+          <button onclick="setItemCategoryFilter('services', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Services</button>
+          <button onclick="setItemCategoryFilter('Government Portal & Application Facilitation', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Govt Portal (999799)</button>
+          <button onclick="setItemCategoryFilter('Business Registration & Compliance', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Compliance &amp; GST</button>
+          <button onclick="setItemCategoryFilter('Computer, Printing & Documentation', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Printing &amp; Docs</button>
+          <button onclick="setItemCategoryFilter('Business Digital Services', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Digital Services</button>
+          <button onclick="setItemCategoryFilter('pending-hsn', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 transition">Pending HSN Verification</button>
+          <button onclick="setItemCategoryFilter('low-stock', this)" class="item-filter-pill px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-amber-600 dark:text-amber-400 hover:bg-amber-100 transition">Low Stock Only</button>
         </div>
 
         <!-- Search & Add Actions -->
-        <div class="flex items-center space-x-2 shrink-0">
-          <div class="relative w-48 sm:w-60">
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <div class="relative w-44 sm:w-52">
             <span class="absolute left-2.5 top-2 text-slate-400"><i class="ph-bold ph-magnifying-glass text-xs"></i></span>
-            <input type="text" id="inv-search-input" oninput="onInventorySearchInput()" placeholder="Search item, HSN..." class="w-full text-xs pl-7 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500">
+            <input type="text" id="inv-search-input" oninput="onInventorySearchInput()" placeholder="Search item, HSN/SAC..." class="w-full text-xs pl-7 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500">
           </div>
+          <button onclick="seedUnifiedCataloguePreset()" class="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow transition" title="Load 47 pre-categorized Service & Goods Master items">
+            Seed Master (47)
+          </button>
+          <button onclick="openBulkRecategorizeModal()" class="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold shadow transition" title="Bulk re-categorize SAC/HSN or GST for future entries">
+            Bulk Re-categorize
+          </button>
           <button onclick="openNewItemModal()" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 dark:bg-cyan-600 dark:hover:bg-cyan-500 text-white rounded-lg text-xs font-bold shadow flex items-center space-x-1 transition active:scale-95">
             <i class="ph-bold ph-plus-circle text-sm"></i>
             <span>Add Item</span>
@@ -1319,16 +1334,21 @@
               </div>
             </div>
 
-            <!-- Optional Linked Inventory Item Inwarding for Physical Goods -->
+            <!-- Master Catalogue Selection & Linked Stock Inward -->
             <div id="pur-item-inward-group" class="p-3 bg-amber-50/60 dark:bg-amber-950/20 rounded-lg border border-amber-200 dark:border-amber-800/60 space-y-2">
               <span class="text-xs font-bold text-amber-900 dark:text-amber-300 flex items-center space-x-1.5">
                 <i class="ph-bold ph-package"></i>
-                <span>Link Physical Stock Inward (Auto-Increases Inventory)</span>
+                <span>Select from Unified Master Catalogue (Auto-Fills GST Rate &amp; Category; Goods Auto-Update Stock)</span>
               </span>
+              <input type="text" id="pur-item-search" list="pur-catalogue-datalist" autocomplete="off"
+                     onchange="onPurchaseMasterItemSearch()" oninput="onPurchaseMasterItemSearch()"
+                     placeholder="Search Catalogue Item (Name, HSN/SAC)..."
+                     class="w-full text-xs px-2.5 py-1.5 border border-amber-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
+              <datalist id="pur-catalogue-datalist"></datalist>
               <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
                 <div class="sm:col-span-8">
-                  <select id="pur-service-id" class="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">
-                    <option value="">-- Optional: Choose Item to Add to Stock --</option>
+                  <select id="pur-service-id" onchange="onPurchaseCatalogueSelected()" class="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">
+                    <option value="">-- Choose Master Catalogue Item (Goods / Service) --</option>
                   </select>
                 </div>
                 <div class="sm:col-span-2">
@@ -2707,9 +2727,11 @@
               Run GST Report
             </button>
           </div>
-          <div class="flex items-center space-x-2">
+          <div class="flex flex-wrap items-center gap-2">
             <button onclick="setGstDatePeriod('this_month')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1.5 rounded font-semibold">This Month</button>
             <button onclick="setGstDatePeriod('last_month')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1.5 rounded font-semibold">Last Month</button>
+            <button onclick="downloadGstCsv('gstr1')" class="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded font-semibold">Export GSTR-1 HSN CSV</button>
+            <button onclick="downloadGstCsv('gstr3b')" class="text-xs bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1.5 rounded font-semibold">Export GSTR-3B CSV</button>
             <button onclick="window.print()" class="text-xs bg-indigo-50 text-indigo-700 px-2.5 py-1.5 rounded font-semibold border border-indigo-200 flex items-center space-x-1">
               <i class="ph-bold ph-printer"></i>
               <span>Print Summary</span>
@@ -5409,6 +5431,11 @@
           <div>
             <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Category</label>
             <select id="item-category" class="w-full text-xs px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100">
+              <option value="Government Portal &amp; Application Facilitation">Government Portal &amp; Application Facilitation</option>
+              <option value="Business Registration &amp; Compliance">Business Registration &amp; Compliance</option>
+              <option value="Computer, Printing &amp; Documentation">Computer, Printing &amp; Documentation</option>
+              <option value="Business Digital Services">Business Digital Services</option>
+              <option value="Goods &amp; Consumables">Goods &amp; Consumables</option>
               <option value="Stationery &amp; Pens">Stationery &amp; Pens</option>
               <option value="Paper &amp; Printing">Paper &amp; Printing</option>
               <option value="Files &amp; Folders">Files &amp; Folders</option>
@@ -5419,6 +5446,21 @@
             </select>
           </div>
         </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Sub-Category</label>
+            <input type="text" id="item-sub-category" placeholder="e.g. Portal Facilitation, Printing" class="w-full text-xs px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Notes / CA Verification Note</label>
+            <input type="text" id="item-notes" placeholder="Optional notes or SAC guidance" class="w-full text-xs px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100">
+          </div>
+        </div>
+        <label class="flex items-center space-x-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+          <input type="checkbox" id="item-pass-through" class="rounded text-indigo-600">
+          <span>Pass-through Statutory Fee / Challan (Exclude from GST outward turnover)</span>
+        </label>
 
         <!-- HSN/SAC & GST Rate & Unit -->
         <div class="grid grid-cols-3 gap-3">
@@ -8280,6 +8322,47 @@
             <button type="button" onclick="setOnboardingStep(2)" class="px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 rounded-xl border border-slate-300 dark:border-slate-700">&larr; Back</button>
             <button type="submit" id="btn-ob-submit" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-lg">Create Business Workspace &amp; Launch</button>
           </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- BULK RE-CATEGORIZE MODAL (Future entries only; preserves historical GST invoices) -->
+  <div id="bulk-recategorize-modal" class="hidden fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center">
+        <h3 class="text-sm font-bold text-slate-900 dark:text-white">Bulk Re-categorize Catalogue (Future Only)</h3>
+        <button type="button" onclick="closeBulkRecategorizeModal()" class="text-slate-400 hover:text-rose-500 text-lg">&times;</button>
+      </div>
+      <form onsubmit="handleBulkRecategorizeSubmit(event)" class="p-5 space-y-3 text-xs">
+        <p class="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+          Updates apply <strong>only to future entries</strong> and are logged in SAC/HSN rate history. Historical filed GST invoices are never altered.
+        </p>
+        <div>
+          <label class="block font-semibold mb-1">Match Existing HSN / SAC Code *</label>
+          <input type="text" id="br-from-sac" required placeholder="e.g. 997157 or PENDING or 999799" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono">
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block font-semibold mb-1">New HSN / SAC Code</label>
+            <input type="text" id="br-to-sac" placeholder="e.g. 997161 or 4802" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono">
+          </div>
+          <div>
+            <label class="block font-semibold mb-1">New GST Rate % (Optional)</label>
+            <input type="number" step="0.5" min="0" id="br-new-gst" placeholder="Keep existing" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          </div>
+        </div>
+        <div>
+          <label class="block font-semibold mb-1">New Category (Optional)</label>
+          <input type="text" id="br-new-category" placeholder="Leave blank to keep existing" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+        </div>
+        <div>
+          <label class="block font-semibold mb-1">Reason for Audit Trail</label>
+          <input type="text" id="br-reason" placeholder="e.g. SAC correction per CA review" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeBulkRecategorizeModal()" class="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold">Cancel</button>
+          <button type="submit" class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold">Apply to Future Entries</button>
         </div>
       </form>
     </div>
