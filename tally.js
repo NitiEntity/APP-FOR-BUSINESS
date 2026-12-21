@@ -595,17 +595,28 @@ async function sendToTally(xmlData, tallyUrl = 'http://localhost:9000') {
  * Test connectivity with Tally Prime
  */
 async function testTallyConnection(tallyUrl = 'http://localhost:9000') {
-  const pingXml = `<?xml version="1.0" encoding="utf-8"?>
+  const collectionXml = `<?xml version="1.0" encoding="utf-8"?>
 <ENVELOPE>
   <HEADER>
-    <TALLYREQUEST>Export Data</TALLYREQUEST>
+    <VERSION>1</VERSION>
+    <TALLYREQUEST>Export</TALLYREQUEST>
+    <TYPE>Collection</TYPE>
+    <ID>Company Collection</ID>
   </HEADER>
   <BODY>
-    <EXPORTDATA>
-      <REQUESTDESC>
-        <REPORTNAME>List of Companies</REPORTNAME>
-      </REQUESTDESC>
-    </EXPORTDATA>
+    <DESC>
+      <STATICVARIABLES>
+        <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+      </STATICVARIABLES>
+      <TDL>
+        <TDLMESSAGE>
+          <COLLECTION NAME="Company Collection">
+            <TYPE>Company</TYPE>
+            <FETCH>NAME</FETCH>
+          </COLLECTION>
+        </TDLMESSAGE>
+      </TDL>
+    </DESC>
   </BODY>
 </ENVELOPE>`;
 
@@ -616,23 +627,38 @@ async function testTallyConnection(tallyUrl = 'http://localhost:9000') {
     const response = await fetch(tallyUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'text/xml;charset=utf-8' },
-      body: pingXml,
+      body: collectionXml,
       signal: controller.signal
     });
 
     clearTimeout(timeout);
     const responseText = await response.text();
 
-    // Extract active companies from Tally response
-    const companyMatches = [...responseText.matchAll(/<COMPANYNAME>(.*?)<\/COMPANYNAME>/gi)].map(m => m[1]);
+    // Extract active companies from TallyPrime Collection or legacy <COMPANYNAME> response
+    const companyNames = [];
+    const decodeXml = (s) => String(s || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").trim();
+    for (const m of responseText.matchAll(/<COMPANY\s+NAME="([^"]+)"/gi)) {
+      const n = decodeXml(m[1]);
+      if (n && !companyNames.includes(n)) companyNames.push(n);
+    }
+    for (const m of responseText.matchAll(/<COMPANYNAME>(.*?)<\/COMPANYNAME>/gi)) {
+      const n = decodeXml(m[1]);
+      if (n && !companyNames.includes(n)) companyNames.push(n);
+    }
+    if (companyNames.length === 0) {
+      for (const m of responseText.matchAll(/<NAME(?:\s+[^>]*)?>(.*?)<\/NAME>/gi)) {
+        const n = decodeXml(m[1]);
+        if (n && !n.startsWith('$$') && !companyNames.includes(n)) companyNames.push(n);
+      }
+    }
 
     return {
       success: true,
       online: true,
       state: 'connected',
       statusCode: response.status,
-      companies: companyMatches.length > 0 ? companyMatches : ['Tally Prime Connected'],
-      company: companyMatches.length > 0 ? companyMatches[0] : 'Connected Company'
+      companies: companyNames.length > 0 ? companyNames : ['Tally Prime Connected'],
+      company: companyNames.length > 0 ? companyNames[0] : 'Connected Company'
     };
   } catch (err) {
     return {
@@ -652,18 +678,25 @@ async function getTallyLedgers(tallyUrl = 'http://localhost:9000') {
   const reqXml = `<?xml version="1.0" encoding="utf-8"?>
 <ENVELOPE>
   <HEADER>
-    <TALLYREQUEST>Export Data</TALLYREQUEST>
+    <VERSION>1</VERSION>
+    <TALLYREQUEST>Export</TALLYREQUEST>
+    <TYPE>Collection</TYPE>
+    <ID>LedgerList</ID>
   </HEADER>
   <BODY>
-    <EXPORTDATA>
-      <REQUESTDESC>
-        <REPORTNAME>List of Accounts</REPORTNAME>
-        <STATICVARIABLES>
-          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-          <ACCOUNTTYPE>All Ledgers</ACCOUNTTYPE>
-        </STATICVARIABLES>
-      </REQUESTDESC>
-    </EXPORTDATA>
+    <DESC>
+      <STATICVARIABLES>
+        <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+      </STATICVARIABLES>
+      <TDL>
+        <TDLMESSAGE>
+          <COLLECTION NAME="LedgerList">
+            <TYPE>Ledger</TYPE>
+            <FETCH>NAME</FETCH>
+          </COLLECTION>
+        </TDLMESSAGE>
+      </TDL>
+    </DESC>
   </BODY>
 </ENVELOPE>`;
 
@@ -682,12 +715,16 @@ async function getTallyLedgers(tallyUrl = 'http://localhost:9000') {
     const text = await res.text();
 
     const names = [];
-    // Match ledger names from Tally's response
-    const nameMatches = text.matchAll(/<NAME>(.*?)<\/NAME>/gi);
-    for (const m of nameMatches) {
-      const val = m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
-      if (val && !names.includes(val) && !val.startsWith('$$')) {
-        names.push(val);
+    const decodeXml = (s) => String(s || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").trim();
+    for (const m of text.matchAll(/<LEDGER\s+NAME="([^"]+)"/gi)) {
+      const val = decodeXml(m[1]);
+      if (val && !names.includes(val) && !val.startsWith('$$')) names.push(val);
+    }
+    if (names.length === 0) {
+      const nameMatches = text.matchAll(/<NAME(?:\s+[^>]*)?>(.*?)<\/NAME>/gi);
+      for (const m of nameMatches) {
+        const val = decodeXml(m[1]);
+        if (val && !names.includes(val) && !val.startsWith('$$')) names.push(val);
       }
     }
 

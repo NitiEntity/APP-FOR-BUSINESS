@@ -55,9 +55,10 @@ function releaseSingleInstanceLock() {
 
 // 2. LOCATE NODE EXECUTABLE
 function getNodeExecutable() {
+  if (process.execPath && fs.existsSync(process.execPath)) return process.execPath;
   const customNode = 'C:\\Users\\Lenovo\\AppData\\Roaming\\Antigravity\\bin\\agy-node.cmd';
   if (fs.existsSync(customNode)) return customNode;
-  return process.execPath || 'node';
+  return 'node';
 }
 
 const nodeExe = getNodeExecutable();
@@ -98,6 +99,7 @@ function startServerProcess() {
     cwd: __dirname,
     env: { ...process.env, PORT: '3300', HOST: '127.0.0.1', NODE_ENV: 'production' },
     stdio: ['ignore', serverOut, serverErr],
+    shell: /\.cmd$/i.test(nodeExe),
     detached: false
   });
 
@@ -132,6 +134,7 @@ function startConnectorProcess() {
       POLL_INTERVAL_SEC: '5'
     },
     stdio: ['ignore', connOut, connErr],
+    shell: /\.cmd$/i.test(nodeExe),
     detached: false
   });
 

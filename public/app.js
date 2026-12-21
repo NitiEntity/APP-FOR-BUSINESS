@@ -1617,7 +1617,8 @@ async function loadSalesList() {
 // -------------------------------------------------------------
 function recalcPurchase() {
   const taxable = parseFloat(document.getElementById('pur-taxable').value) || 0;
-  const rate = parseFloat(document.getElementById('pur-gst-rate').value) || 18.0;
+  const rawRate = parseFloat(document.getElementById('pur-gst-rate').value);
+  const rate = Number.isFinite(rawRate) ? rawRate : 18.0;
   const tax = (taxable * rate) / 100;
   const total = taxable + tax;
   document.getElementById('lbl-pur-total').innerText = `₹${total.toFixed(2)}`;
@@ -1658,6 +1659,7 @@ async function handleSavePurchase(e) {
     if (result.success) {
       showToast('Purchase recorded & queued for Tally sync!', 'success');
       document.getElementById('purchase-form').reset();
+      recalcPurchase();
       await loadPurchasesList();
       await loadDashboardAnalytics();
       await loadServices();
@@ -6590,7 +6592,7 @@ async function handleSaveItemForm(e) {
   const payload = {
     name: document.getElementById('item-name').value.trim(),
     sac_code: document.getElementById('item-sac').value.trim(),
-    gst_rate: parseFloat(document.getElementById('item-gst').value) || 18.0,
+    gst_rate: (() => { const r = parseFloat(document.getElementById('item-gst').value); return Number.isFinite(r) ? r : 18.0; })(),
     default_gross_price: parseFloat(document.getElementById('item-sell-price').value) || 0,
     purchase_price: parseFloat(document.getElementById('item-buy-price').value) || 0,
     stock_quantity: parseFloat(document.getElementById('item-stock-qty').value) || 0,
@@ -6719,7 +6721,7 @@ function renderPosCart() {
 
   container.innerHTML = posCart.map((item, idx) => {
     const lineTotal = item.gross_rate * item.quantity;
-    const gstRate = item.gst_rate || 18.0;
+    const gstRate = (item.gst_rate !== null && item.gst_rate !== undefined && Number.isFinite(Number(item.gst_rate))) ? Number(item.gst_rate) : 18.0;
     const lineTaxable = gstRate === 0 ? lineTotal : lineTotal / (1 + gstRate / 100);
     const lineGst = lineTotal - lineTaxable;
 
@@ -6949,7 +6951,7 @@ function onQuoteItemSelect(rowId, serviceId) {
     row.service_id = s.id;
     row.name = s.name;
     row.rate = s.price;
-    row.gst_rate = s.gst_rate || 18;
+    row.gst_rate = (s.gst_rate !== null && s.gst_rate !== undefined && Number.isFinite(Number(s.gst_rate))) ? Number(s.gst_rate) : 18;
     row.item_type = s.item_type || 'service';
     row.sac_code = s.sac_code || '998599';
     row.unit = s.unit || 'Pcs';
@@ -8250,8 +8252,8 @@ async function openInventorySettingsModal() {
   try {
     const res = await fetch('/api/settings');
     const s = await res.json();
-    document.getElementById('inv-set-low-threshold').value = s.low_stock_threshold || 5;
-    document.getElementById('inv-set-gst-rate').value = s.default_gst_rate || 18;
+    document.getElementById('inv-set-low-threshold').value = s.low_stock_threshold ?? 5;
+    document.getElementById('inv-set-gst-rate').value = s.default_gst_rate ?? 18;
     document.getElementById('inv-set-default-unit').value = s.default_unit || 'Pcs';
     document.getElementById('modal-inventory-settings').classList.remove('hidden');
   } catch (err) {
@@ -8261,8 +8263,10 @@ async function openInventorySettingsModal() {
 
 async function handleSaveInventorySettings(e) {
   e.preventDefault();
-  const threshold = parseFloat(document.getElementById('inv-set-low-threshold').value) || 5;
-  const gstRate = parseFloat(document.getElementById('inv-set-gst-rate').value) || 18;
+  const rawThreshold = parseFloat(document.getElementById('inv-set-low-threshold').value);
+  const threshold = Number.isFinite(rawThreshold) ? rawThreshold : 5;
+  const rawInvGst = parseFloat(document.getElementById('inv-set-gst-rate').value);
+  const gstRate = Number.isFinite(rawInvGst) ? rawInvGst : 18;
   const unit = document.getElementById('inv-set-default-unit').value.trim() || 'Pcs';
 
   try {
@@ -8499,7 +8503,7 @@ async function handleSaveEditPurchase(e) {
     payment_mode: document.getElementById('edit-pur-paymode').value,
     bank_account: document.getElementById('edit-pur-bank').value.trim(),
     taxable_amount: parseFloat(document.getElementById('edit-pur-taxable').value) || 0,
-    gst_rate: parseFloat(document.getElementById('edit-pur-gstrate').value) || 18,
+    gst_rate: (() => { const r = parseFloat(document.getElementById('edit-pur-gstrate').value); return Number.isFinite(r) ? r : 18; })(),
     notes: document.getElementById('edit-pur-notes').value.trim()
   };
 
