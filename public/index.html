@@ -835,10 +835,12 @@
                   <div class="flex items-center space-x-1.5 text-[11px]">
                     <button type="button" onclick="setPosCustomerWalkIn()" class="text-indigo-600 dark:text-cyan-400 hover:underline font-bold" title="Click to fill Walk in Customer">+ Walk-in</button>
                     <span class="text-slate-300 dark:text-slate-600">|</span>
+                    <button type="button" onclick="openQuickLedgerModal('debtor', 'cust-name', 'cust-gstin', 'cust-phone')" class="text-emerald-600 dark:text-emerald-400 hover:underline font-bold" title="Create New Party Ledger">+ Add New Ledger</button>
+                    <span class="text-slate-300 dark:text-slate-600">|</span>
                     <button type="button" onclick="clearPosCustomer()" class="text-slate-500 hover:text-rose-500 dark:text-slate-400 dark:hover:text-rose-400" title="Clear field">Clear</button>
                   </div>
                 </div>
-                <input type="text" id="cust-name" placeholder="Walk in Customer (or client name)" list="customers-datalist" autocomplete="off"
+                <input type="text" id="cust-name" placeholder="Select Party Ledger / Walk in Customer" list="customers-datalist" autocomplete="off"
                        class="w-full text-sm px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-[#131c31] text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500 focus:outline-none placeholder-slate-400 dark:placeholder-slate-500">
                 <datalist id="customers-datalist"></datalist>
               </div>
@@ -1275,8 +1277,12 @@
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">Vendor / Portal Provider Name</label>
-                <input type="text" id="pur-vendor-name" required placeholder="e.g. UTIITSL / NSDL / CSC" class="w-full text-sm px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-[#131c31] text-slate-900 dark:text-white font-medium">
+                <div class="flex justify-between items-center mb-1">
+                  <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Vendor / Party Ledger Name</label>
+                  <button type="button" onclick="openQuickLedgerModal('creditor', 'pur-vendor-name', 'pur-vendor-gstin')" class="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline font-bold">+ Add New Ledger</button>
+                </div>
+                <input type="text" id="pur-vendor-name" required list="vendors-datalist" autocomplete="off" placeholder="Select Vendor Ledger (e.g. UTIITSL / NSDL / CSC)" class="w-full text-sm px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-[#131c31] text-slate-900 dark:text-white font-medium">
+                <datalist id="vendors-datalist"></datalist>
               </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">Vendor GSTIN (For ITC Claim)</label>
@@ -2978,18 +2984,53 @@
         </div>
       </div>
 
-      <!-- SUB-VIEW 7: CHART OF ACCOUNTS & FINANCIAL PERIODS -->
+      <!-- SUB-VIEW 7: CHART OF ACCOUNTS & TALLY LEDGER MASTER -->
       <div id="view-daybook-coa" class="hidden space-y-6">
+        <div class="flex flex-wrap justify-between items-center gap-2 bg-white dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700 p-4 text-xs">
+          <div>
+            <h3 class="font-bold uppercase text-indigo-700 dark:text-cyan-400 text-sm">Ledger Master &amp; Tally XML Sync</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">New ledgers export with <code class="font-mono">ACTION="Create"</code>; already-synced ledgers auto-switch to <code class="font-mono">ACTION="Alter"</code>.</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" onclick="exportLedgerMastersXml(false)" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg">Export Ledger Masters to Tally XML</button>
+            <button type="button" onclick="exportLedgerMastersXml(true)" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-800 text-white font-bold rounded-lg">Export Masters + Vouchers XML</button>
+            <button type="button" onclick="pushLedgerMastersToTally()" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg">Push Masters to Tally</button>
+            <button type="button" onclick="seedNitiTallyPreset()" class="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg" title="Optional preset matching NITI ENTITY TallyPrime structure">Load Tally Standard Preset</button>
+          </div>
+        </div>
+
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div class="bg-white dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3 text-xs">
-            <h3 class="font-bold uppercase text-indigo-700 dark:text-cyan-400">Add Custom Ledger Account</h3>
+            <div class="flex justify-between items-center">
+              <h3 class="font-bold uppercase text-indigo-700 dark:text-cyan-400">Create Ledger Master</h3>
+              <button type="button" onclick="toggleCustomGroupBox()" class="text-[11px] text-indigo-600 dark:text-cyan-400 font-bold hover:underline">+ Custom Parent Group</button>
+            </div>
+
+            <div id="custom-group-box" class="hidden p-3 rounded-lg bg-indigo-50/70 dark:bg-slate-900/70 border border-indigo-200 dark:border-slate-700 space-y-2">
+              <div class="font-bold text-indigo-800 dark:text-cyan-300">Create Custom Parent Group (Nested Under Standard Group)</div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input type="text" id="cg-name" placeholder="Custom Group Name" class="px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900">
+                <select id="cg-parent-id" class="px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900"></select>
+                <button type="button" onclick="handleCreateCustomGroup()" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded">+ Add Group</button>
+              </div>
+            </div>
+
             <form onsubmit="handleCreateLedgerAccount(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-2">
-              <input type="text" id="coa-code" required placeholder="Code (e.g. 5201)" class="px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900">
-              <input type="text" id="coa-name" required placeholder="Ledger Name" class="sm:col-span-2 px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900">
-              <select id="coa-group-id" required class="px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900"></select>
-              <button type="submit" class="sm:col-span-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded">+ Create Ledger</button>
+              <input type="text" id="coa-name" required placeholder="Ledger Name (Exact Tally Name)" class="sm:col-span-2 px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900">
+              <select id="coa-group-id" required class="sm:col-span-2 px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900"></select>
+              <input type="text" id="coa-code" placeholder="Code (Auto if blank)" class="px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900">
+              <input type="number" step="0.01" min="0" id="coa-opening-balance" placeholder="Opening Bal (0)" class="px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900">
+              <select id="coa-opening-drcr" class="px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900">
+                <option value="DR">Dr</option>
+                <option value="CR">Cr</option>
+              </select>
+              <input type="text" id="coa-state" placeholder="State (e.g. Assam)" class="px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900">
+              <input type="text" id="coa-gstin" placeholder="GSTIN (Optional)" maxlength="15" class="sm:col-span-2 px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900 uppercase">
+              <input type="text" id="coa-phone" placeholder="Phone (Optional)" class="px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900">
+              <input type="text" id="coa-address" placeholder="Address (Optional)" class="px-2.5 py-2 border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900">
+              <button type="submit" class="sm:col-span-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded">+ Save Ledger Master</button>
             </form>
-            <div id="coa-accounts-list" class="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800"></div>
+            <div id="coa-accounts-list" class="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800"></div>
           </div>
 
           <div class="bg-white dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3 text-xs">
@@ -8280,6 +8321,65 @@
             <button type="button" onclick="setOnboardingStep(2)" class="px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 rounded-xl border border-slate-300 dark:border-slate-700">&larr; Back</button>
             <button type="submit" id="btn-ob-submit" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-lg">Create Business Workspace &amp; Launch</button>
           </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- QUICK LEDGER MASTER MODAL (Inline POS / Purchase / Edit) -->
+  <div id="quick-ledger-modal" class="hidden fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center">
+        <h3 id="ql-modal-title" class="text-sm font-bold text-slate-900 dark:text-white">+ Add New Ledger Master</h3>
+        <button type="button" onclick="closeQuickLedgerModal()" class="text-slate-400 hover:text-rose-500 text-lg">&times;</button>
+      </div>
+      <form onsubmit="handleQuickLedgerSubmit(event)" class="p-5 space-y-3 text-xs">
+        <input type="hidden" id="ql-edit-id">
+        <input type="hidden" id="ql-party-type" value="debtor">
+        <div>
+          <label class="block font-semibold mb-1">Ledger Name *</label>
+          <input type="text" id="ql-name" required placeholder="Exact Party / Ledger Name" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+        </div>
+        <div>
+          <label class="block font-semibold mb-1">Parent Group</label>
+          <select id="ql-group-id" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"></select>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block font-semibold mb-1">Opening Balance</label>
+            <input type="number" step="0.01" min="0" id="ql-opening-bal" value="0" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          </div>
+          <div>
+            <label class="block font-semibold mb-1">Dr / Cr</label>
+            <select id="ql-opening-drcr" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+              <option value="DR">Dr</option>
+              <option value="CR">Cr</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block font-semibold mb-1">State</label>
+            <input type="text" id="ql-state" placeholder="e.g. Assam" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          </div>
+          <div>
+            <label class="block font-semibold mb-1">GSTIN (Optional)</label>
+            <input type="text" id="ql-gstin" maxlength="15" placeholder="18AAAAA0000A1Z5" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 uppercase">
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block font-semibold mb-1">Phone (Optional)</label>
+            <input type="text" id="ql-phone" placeholder="98XXXXXXXX" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          </div>
+          <div>
+            <label class="block font-semibold mb-1">Address (Optional)</label>
+            <input type="text" id="ql-address" placeholder="City / Address" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          </div>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeQuickLedgerModal()" class="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold">Cancel</button>
+          <button type="submit" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Save Ledger</button>
         </div>
       </form>
     </div>

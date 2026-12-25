@@ -707,6 +707,25 @@ function setupCustomerNameInputUx() {
       }
     }
   });
+
+  // Auto-fill phone & GSTIN when a Ledger Master / Customer is chosen
+  const applyPartyMatch = (nameVal, gstinElId, phoneElId) => {
+    const clean = String(nameVal || '').trim().toLowerCase();
+    if (!clean) return;
+    const matchLedger = (window._cachedPartyLedgers || []).find(l => (l.account_name || '').toLowerCase() === clean);
+    const matchCust = (window._cachedCustomers || []).find(c => (c.name || '').toLowerCase() === clean);
+    const gstinVal = (matchLedger && matchLedger.gstin) || (matchCust && matchCust.gstin) || '';
+    const phoneVal = (matchLedger && matchLedger.phone) || (matchCust && matchCust.phone) || '';
+    const gstEl = document.getElementById(gstinElId);
+    const phEl = phoneElId ? document.getElementById(phoneElId) : null;
+    if (gstEl && gstinVal && !gstEl.value) gstEl.value = gstinVal;
+    if (phEl && phoneVal && !phEl.value) phEl.value = phoneVal;
+  };
+  custNameInput.addEventListener('change', function() { applyPartyMatch(this.value, 'cust-gstin', 'cust-phone'); });
+  const purVendorInput = document.getElementById('pur-vendor-name');
+  if (purVendorInput) {
+    purVendorInput.addEventListener('change', function() { applyPartyMatch(this.value, 'pur-vendor-gstin', null); });
+  }
 }
 
 function setPosCustomerWalkIn() {
@@ -5854,15 +5873,56 @@ async function loadAuditLogs() {
 
 async function loadCustomersDatalist() {
   try {
-    const res = await fetch('/api/customers');
-    const customers = await res.json();
+    const [custRes, ledgerRes] = await Promise.all([
+      fetch('/api/customers'),
+      fetch('/api/accounting/party-ledgers?type=all').catch(() => null)
+    ]);
+    const customers = await custRes.json();
     window._cachedCustomers = Array.isArray(customers) ? customers : [];
+    let partyLedgers = [];
+    if (ledgerRes && ledgerRes.ok) {
+      const lData = await ledgerRes.json();
+      if (lData && Array.isArray(lData.ledgers)) partyLedgers = lData.ledgers;
+    }
+    window._cachedPartyLedgers = partyLedgers;
+
     const datalist = document.getElementById('customers-datalist');
-    if (datalist && customers) {
-      datalist.innerHTML = customers.map(c => `<option value="${c.name}">`).join('');
+    if (datalist) {
+      const seen = new Set();
+      const opts = [];
+      for (const l of partyLedgers) {
+        if (l.sub_type === 'debtor' || /debtor/i.test(l.group_name || '') || l.account_name === 'Walk in Customer') {
+          if (!seen.has(l.account_name.toLowerCase())) {
+            seen.add(l.account_name.toLowerCase());
+            opts.push(`<option value="${escapeHtml(l.account_name)}">${escapeHtml(l.group_name || 'Sundry Debtors')}</option>`);
+          }
+        }
+      }
+      for (const c of window._cachedCustomers) {
+        if (c.name && !seen.has(c.name.toLowerCase())) {
+          seen.add(c.name.toLowerCase());
+          opts.push(`<option value="${escapeHtml(c.name)}"></option>`);
+        }
+      }
+      datalist.innerHTML = opts.join('');
+    }
+
+    const vList = document.getElementById('vendors-datalist');
+    if (vList) {
+      const vSeen = new Set();
+      const vOpts = [];
+      for (const l of partyLedgers) {
+        if (l.sub_type === 'creditor' || /creditor|purchase|expense/i.test(l.group_name || '')) {
+          if (!vSeen.has(l.account_name.toLowerCase())) {
+            vSeen.add(l.account_name.toLowerCase());
+            vOpts.push(`<option value="${escapeHtml(l.account_name)}">${escapeHtml(l.group_name || 'Sundry Creditors')}</option>`);
+          }
+        }
+      }
+      vList.innerHTML = vOpts.join('');
     }
   } catch (err) {
-    console.error('Failed to load customers datalist:', err);
+    console.error('Failed to load customers/party datalist:', err);
   }
 }
 
@@ -9618,29 +9678,42 @@ async function loadCoaAndPeriods() {
     const [coaRes, perRes] = await Promise.all([fetch('/api/accounting/coa'), fetch('/api/accounting/periods')]);
     const coaData = await coaRes.json();
     const perData = await perRes.json();
+    window._cachedCoaGroups = Array.isArray(coaData.groups) ? coaData.groups : [];
+    window._cachedCoaAccounts = Array.isArray(coaData.accounts) ? coaData.accounts : [];
 
     const grpSel = document.getElementById('coa-group-id');
+    const cgParentSel = document.getElementById('cg-parent-id');
     const drSel = document.getElementById('je-debit-account');
     const crSel = document.getElementById('je-credit-account');
     const jeDate = document.getElementById('je-entry-date');
     if (jeDate && !jeDate.value) jeDate.value = getLocalDateString();
 
-    if (grpSel && Array.isArray(coaData.groups)) {
-      grpSel.innerHTML = coaData.groups.map(g => `<option value="${g.id}">${escapeHtml(g.code)} - ${escapeHtml(g.name)} (${escapeHtml(g.primary_nature)})</option>`).join('');
+    if (Array.isArray(coaData.groups)) {
+      const grpHtml = coaData.groups.map(g => `<option value="${g.id}">${escapeHtml(g.name)} (${escapeHtml(g.primary_nature)})${g.is_custom ? ' [Custom]' : ''}</option>`).join('');
+      if (grpSel) grpSel.innerHTML = grpHtml;
+      if (cgParentSel) cgParentSel.innerHTML = grpHtml;
     }
     if (Array.isArray(coaData.accounts)) {
-      const opts = coaData.accounts.map(a => `<option value="${a.id}">${escapeHtml(a.account_code)} · ${escapeHtml(a.account_name)}</option>`).join('');
+      const opts = coaData.accounts.map(a => `<option value="${a.id}">${escapeHtml(a.account_code)} &middot; ${escapeHtml(a.account_name)}</option>`).join('');
       if (drSel) drSel.innerHTML = `<option value="">-- Debit Account (Dr) --</option>` + opts;
       if (crSel) crSel.innerHTML = `<option value="">-- Credit Account (Cr) --</option>` + opts;
 
       const listEl = document.getElementById('coa-accounts-list');
       if (listEl) {
-        listEl.innerHTML = coaData.accounts.map(a => `
-          <div class="py-1.5 flex justify-between items-center">
-            <span><strong class="font-mono">${escapeHtml(a.account_code)}</strong> ${escapeHtml(a.account_name)}</span>
-            <span class="text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">${escapeHtml(a.primary_nature)} · ${escapeHtml(a.group_name)}</span>
-          </div>
-        `).join('');
+        listEl.innerHTML = coaData.accounts.map(a => {
+          const openAmt = Number(a.opening_balance || 0);
+          const syncBadge = a.tally_synced
+            ? `<span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 font-semibold">Alter (Synced)</span>`
+            : `<span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 font-semibold">Create (New)</span>`;
+          return `
+          <div class="py-2 flex flex-wrap justify-between items-center gap-2">
+            <div>
+              <div><strong class="font-mono">${escapeHtml(a.account_code)}</strong> ${escapeHtml(a.account_name)} ${syncBadge}</div>
+              <div class="text-[10px] text-slate-500">${escapeHtml(a.group_name)} &middot; ${escapeHtml(a.primary_nature)}${openAmt > 0 ? ` &middot; Op: &#8377;${openAmt.toFixed(2)} ${escapeHtml(a.opening_dr_cr || 'DR')}` : ''}${a.state ? ` &middot; ${escapeHtml(a.state)}` : ''}${a.gstin ? ` &middot; GSTIN: ${escapeHtml(a.gstin)}` : ''}</div>
+            </div>
+            <button type="button" onclick="openEditLedgerById(${a.id})" class="px-2 py-1 text-[10px] rounded bg-slate-100 dark:bg-slate-700 hover:bg-indigo-100 font-semibold">Edit</button>
+          </div>`;
+        }).join('');
       }
     }
 
@@ -9676,25 +9749,228 @@ async function setPeriodStatus(periodId, status) {
   else showToast(data.error || 'Failed to update period', 'error');
 }
 
+function toggleCustomGroupBox() {
+  const box = document.getElementById('custom-group-box');
+  if (box) box.classList.toggle('hidden');
+}
+
+async function handleCreateCustomGroup() {
+  const name = document.getElementById('cg-name')?.value.trim();
+  const parentGroupId = document.getElementById('cg-parent-id')?.value;
+  if (!name || name.length < 2) { showToast('Enter custom group name', 'error'); return; }
+  const res = await fetch('/api/accounting/ledger-groups', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, parent_group_id: parentGroupId })
+  });
+  const data = await res.json();
+  if (data.success) {
+    showToast(`Custom group "${data.group.name}" created`, 'success');
+    document.getElementById('cg-name').value = '';
+    toggleCustomGroupBox();
+    await loadCoaAndPeriods();
+    const grpSel = document.getElementById('coa-group-id');
+    if (grpSel && data.group.id) grpSel.value = String(data.group.id);
+  } else {
+    showToast(data.error || 'Failed to create group', 'error');
+  }
+}
+
 async function handleCreateLedgerAccount(e) {
   e.preventDefault();
   const res = await fetch('/api/accounting/coa', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      account_code: document.getElementById('coa-code').value.trim(),
-      account_name: document.getElementById('coa-name').value.trim(),
-      group_id: document.getElementById('coa-group-id').value
+      account_code: document.getElementById('coa-code')?.value.trim() || '',
+      account_name: document.getElementById('coa-name')?.value.trim() || '',
+      group_id: document.getElementById('coa-group-id')?.value,
+      opening_balance: parseFloat(document.getElementById('coa-opening-balance')?.value || '0') || 0,
+      opening_dr_cr: document.getElementById('coa-opening-drcr')?.value || 'DR',
+      state: document.getElementById('coa-state')?.value.trim() || '',
+      gstin: document.getElementById('coa-gstin')?.value.trim().toUpperCase() || '',
+      phone: document.getElementById('coa-phone')?.value.trim() || '',
+      address: document.getElementById('coa-address')?.value.trim() || ''
     })
   });
   const data = await res.json();
   if (data.success) {
-    showToast('Ledger account created!', 'success');
-    document.getElementById('coa-code').value = '';
-    document.getElementById('coa-name').value = '';
-    loadCoaAndPeriods();
+    showToast('Ledger Master saved!', 'success');
+    ['coa-code', 'coa-name', 'coa-opening-balance', 'coa-state', 'coa-gstin', 'coa-phone', 'coa-address'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    await Promise.all([loadCoaAndPeriods(), loadCustomersDatalist()]);
   } else {
     showToast(data.error || 'Failed to create ledger', 'error');
+  }
+}
+
+async function exportLedgerMastersXml(includeVouchers = false) {
+  try {
+    const res = await fetch('/api/accounting/ledgers/export-xml', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ include_vouchers: Boolean(includeVouchers) })
+    });
+    const data = await res.json();
+    if (!data.success) {
+      showToast(data.error || 'Failed to export XML', 'error');
+      return;
+    }
+    const blob = new Blob([data.xml], { type: 'application/xml;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = data.filename || 'tally_ledger_masters.xml';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(a.href);
+    showToast(`Exported ${data.ledgerCount} ledgers (${data.createCount} Create, ${data.alterCount} Alter)`, 'success');
+  } catch (err) {
+    showToast('Export error: ' + err.message, 'error');
+  }
+}
+
+async function pushLedgerMastersToTally() {
+  try {
+    const res = await fetch('/api/accounting/ledgers/push-to-tally', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`Pushed Masters to Tally (${data.syncedCount || 0} ledgers marked Alter)`, 'success');
+      await loadCoaAndPeriods();
+    } else {
+      showToast(data.error || 'TallyPrime push failed', 'error');
+    }
+  } catch (err) {
+    showToast('Push failed: ' + err.message, 'error');
+  }
+}
+
+async function seedNitiTallyPreset() {
+  try {
+    const res = await fetch('/api/accounting/ledgers/seed-preset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`Loaded Tally preset: ${data.seededLedgers} new ledgers, ${data.seededGroups} groups`, 'success');
+      await Promise.all([loadCoaAndPeriods(), loadCustomersDatalist()]);
+    } else {
+      showToast(data.error || 'Preset seed failed', 'error');
+    }
+  } catch (err) {
+    showToast('Preset error: ' + err.message, 'error');
+  }
+}
+
+let _quickLedgerContext = { partyType: 'debtor', targetInputId: null, targetGstinId: null, targetPhoneId: null };
+
+async function openQuickLedgerModal(partyType = 'debtor', targetInputId = null, targetGstinId = null, targetPhoneId = null, editLedger = null) {
+  _quickLedgerContext = { partyType, targetInputId, targetGstinId, targetPhoneId };
+  const modal = document.getElementById('quick-ledger-modal');
+  if (!modal) return;
+  document.getElementById('ql-edit-id').value = editLedger ? String(editLedger.id) : '';
+  document.getElementById('ql-party-type').value = partyType || 'debtor';
+  document.getElementById('ql-modal-title').innerText = editLedger ? `Edit Ledger: ${editLedger.account_name}` : `+ Add New ${partyType === 'creditor' ? 'Supplier / Creditor' : 'Customer / Party'} Ledger`;
+  document.getElementById('ql-name').value = editLedger ? (editLedger.account_name || '') : '';
+  document.getElementById('ql-opening-bal').value = editLedger ? String(editLedger.opening_balance || 0) : '0';
+  document.getElementById('ql-opening-drcr').value = editLedger ? (editLedger.opening_dr_cr || 'DR') : (partyType === 'creditor' ? 'CR' : 'DR');
+  document.getElementById('ql-state').value = editLedger ? (editLedger.state || '') : '';
+  document.getElementById('ql-gstin').value = editLedger ? (editLedger.gstin || '') : '';
+  document.getElementById('ql-phone').value = editLedger ? (editLedger.phone || '') : '';
+  document.getElementById('ql-address').value = editLedger ? (editLedger.address || '') : '';
+
+  const grpSel = document.getElementById('ql-group-id');
+  if (grpSel) {
+    if (!window._cachedCoaGroups || window._cachedCoaGroups.length === 0) {
+      try {
+        const gRes = await fetch('/api/accounting/ledger-groups');
+        if (gRes.ok) {
+          const gData = await gRes.json();
+          if (Array.isArray(gData.groups)) window._cachedCoaGroups = gData.groups;
+        }
+      } catch (_) {}
+    }
+    const groups = window._cachedCoaGroups || [];
+    if (groups.length > 0) {
+      grpSel.innerHTML = groups.map(g => `<option value="${g.id}">${escapeHtml(g.name)} (${escapeHtml(g.primary_nature)})</option>`).join('');
+      if (editLedger && editLedger.group_id) {
+        grpSel.value = String(editLedger.group_id);
+      } else {
+        const matchPattern = partyType === 'creditor' ? /creditor/i : /debtor/i;
+        const matched = groups.find(g => matchPattern.test(g.name) || matchPattern.test(g.tally_parent_name || ''));
+        if (matched) grpSel.value = String(matched.id);
+      }
+    } else {
+      const defLabel = partyType === 'creditor' ? 'Sundry Creditors' : 'Sundry Debtors';
+      grpSel.innerHTML = `<option value="">${defLabel}</option>`;
+    }
+  }
+  modal.classList.remove('hidden');
+}
+
+function openEditLedgerById(ledgerId) {
+  const found = (window._cachedCoaAccounts || []).find(a => a.id === ledgerId);
+  if (found) openQuickLedgerModal('general', null, null, null, found);
+}
+
+function closeQuickLedgerModal() {
+  document.getElementById('quick-ledger-modal')?.classList.add('hidden');
+}
+
+async function handleQuickLedgerSubmit(e) {
+  e.preventDefault();
+  const editId = document.getElementById('ql-edit-id').value;
+  const payload = {
+    account_name: document.getElementById('ql-name').value.trim(),
+    group_id: document.getElementById('ql-group-id').value || undefined,
+    party_type: document.getElementById('ql-party-type').value || 'debtor',
+    opening_balance: parseFloat(document.getElementById('ql-opening-bal').value || '0') || 0,
+    opening_dr_cr: document.getElementById('ql-opening-drcr').value || 'DR',
+    state: document.getElementById('ql-state').value.trim(),
+    gstin: document.getElementById('ql-gstin').value.trim().toUpperCase(),
+    phone: document.getElementById('ql-phone').value.trim(),
+    address: document.getElementById('ql-address').value.trim()
+  };
+
+  const url = editId ? `/api/accounting/coa/${editId}` : '/api/accounting/quick-ledger';
+  const method = editId ? 'PUT' : 'POST';
+  const res = await fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!data.success) {
+    showToast(data.error || 'Failed to save ledger', 'error');
+    return;
+  }
+
+  const saved = data.ledger;
+  if (!editId && _quickLedgerContext.targetInputId) {
+    const inp = document.getElementById(_quickLedgerContext.targetInputId);
+    if (inp && saved) inp.value = saved.account_name;
+    if (_quickLedgerContext.targetGstinId && saved?.gstin) {
+      const gEl = document.getElementById(_quickLedgerContext.targetGstinId);
+      if (gEl) gEl.value = saved.gstin;
+    }
+    if (_quickLedgerContext.targetPhoneId && saved?.phone) {
+      const pEl = document.getElementById(_quickLedgerContext.targetPhoneId);
+      if (pEl) pEl.value = saved.phone;
+    }
+  }
+  closeQuickLedgerModal();
+  showToast(editId ? 'Ledger updated!' : `Ledger "${saved?.account_name || payload.account_name}" created!`, 'success');
+  await loadCustomersDatalist();
+  if (typeof loadCoaAndPeriods === 'function' && document.getElementById('view-daybook-coa') && !document.getElementById('view-daybook-coa').classList.contains('hidden')) {
+    await loadCoaAndPeriods();
   }
 }
 

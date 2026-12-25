@@ -175,9 +175,41 @@ function buildSaleVoucherXml(sale, settings, items = null, db = null) {
     ? (settings.sales_goods_voucher_type || 'Goods Sales') 
     : (settings.sales_voucher_type || 'Services Sales');
 
+  let voucherBodyXml = '';
+  let objView = 'Invoice Voucher View';
+  let entryMode = 'Item Invoice';
+
+  if (allGoods) {
+    voucherBodyXml = `${invXml}${partyXml}${taxXml}`;
+  } else {
+    objView = 'Accounting Voucher View';
+    entryMode = 'Accounting Invoice';
+    const ledgerTotals = new Map();
+    for (const item of items) {
+      const itemLedger = (item.item_type === 'good' || item.sac_code?.startsWith('48') || item.sac_code?.startsWith('96') || item.sac_code?.startsWith('39') || item.sac_code?.startsWith('84') || item.sac_code?.startsWith('35'))
+        ? (settings.sales_goods_ledger || 'Sales Goods')
+        : (settings.sales_ledger || 'Sales Services');
+      const amt = Number(Number(item.taxable_amount || 0).toFixed(2));
+      ledgerTotals.set(itemLedger, Number(((ledgerTotals.get(itemLedger) || 0) + amt).toFixed(2)));
+    }
+    let incomeXml = '';
+    for (const [ledgerName, amt] of ledgerTotals.entries()) {
+      incomeXml += `
+      <ALLLEDGERENTRIES.LIST>
+        <LEDGERNAME>${escapeXml(ledgerName)}</LEDGERNAME>
+        <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+        <ISPARTYLEDGER>No</ISPARTYLEDGER>
+        <AMOUNT>${amt.toFixed(2)}</AMOUNT>
+      </ALLLEDGERENTRIES.LIST>`;
+    }
+    const partyAcctXml = partyXml.replace(/<\/?LEDGERENTRIES\.LIST>/g, (m) => m.replace('LEDGERENTRIES.LIST', 'ALLLEDGERENTRIES.LIST'));
+    const taxAcctXml = taxXml.replace(/<\/?LEDGERENTRIES\.LIST>/g, (m) => m.replace('LEDGERENTRIES.LIST', 'ALLLEDGERENTRIES.LIST'));
+    voucherBodyXml = `${partyAcctXml}${incomeXml}${taxAcctXml}`;
+  }
+
   return `
     <TALLYMESSAGE xmlns:UDF="TallyUDF">
-      <VOUCHER VCHTYPE="${escapeXml(voucherType)}" ACTION="Create" OBJVIEW="Invoice Voucher View">
+      <VOUCHER VCHTYPE="${escapeXml(voucherType)}" ACTION="Create" OBJVIEW="${objView}">
         <DATE>${tallyDate}</DATE>
         <VCHSTATUSDATE>${tallyDate}</VCHSTATUSDATE>
         <VOUCHERTYPENAME>${escapeXml(voucherType)}</VOUCHERTYPENAME>
@@ -196,13 +228,11 @@ function buildSaleVoucherXml(sale, settings, items = null, db = null) {
         <GSTREGISTRATIONTYPE>${sale.customer_gstin ? 'Regular' : 'Unregistered/Consumer'}</GSTREGISTRATIONTYPE>
         ${sale.customer_gstin ? `<PARTYGSTIN>${escapeXml(sale.customer_gstin)}</PARTYGSTIN>` : ''}
         <NUMBERINGSTYLE>Auto Retain</NUMBERINGSTYLE>
-        <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>
-        <VCHENTRYMODE>Item Invoice</VCHENTRYMODE>
+        <PERSISTEDVIEW>${objView}</PERSISTEDVIEW>
+        <VCHENTRYMODE>${entryMode}</VCHENTRYMODE>
         <ISINVOICE>Yes</ISINVOICE>
         <NARRATION>${narration}</NARRATION>
-        ${invXml}
-        ${partyXml}
-        ${taxXml}
+        ${voucherBodyXml}
       </VOUCHER>
     </TALLYMESSAGE>
   `;
@@ -970,12 +1000,167 @@ function buildCustomerMasterLedgerXml(customer, settings = {}) {
   `;
 }
 
+const INTERNAL_TO_TALLY_GROUP = {
+  'Current Assets': 'Current Assets',
+  'Cash-in-Hand': 'Cash-in-Hand',
+  'Bank Accounts': 'Bank Accounts',
+  'Sundry Debtors (Receivables)': 'Sundry Debtors',
+  'Sundry Debtors': 'Sundry Debtors',
+  'Inventory & Stock-in-Hand': 'Stock-in-Hand',
+  'Stock-in-Hand': 'Stock-in-Hand',
+  'Input Tax Credit (GST Recoverable)': 'Duties & Taxes',
+  'Fixed Assets': 'Fixed Assets',
+  'Current Liabilities': 'Current Liabilities',
+  'Sundry Creditors (Payables)': 'Sundry Creditors',
+  'Sundry Creditors': 'Sundry Creditors',
+  'Output Tax & Statutory Dues': 'Duties & Taxes',
+  'Duties & Taxes': 'Duties & Taxes',
+  'Capital & Reserves': 'Capital Account',
+  'Capital Account': 'Capital Account',
+  'Direct Revenue & Sales': 'Sales Accounts',
+  'Sales Accounts': 'Sales Accounts',
+  'Indirect Income': 'Indirect Incomes',
+  'Indirect Incomes': 'Indirect Incomes',
+  'Direct Costs & Purchases': 'Purchase Accounts',
+  'Purchase Accounts': 'Purchase Accounts',
+  'Indirect & Operating Expenses': 'Indirect Expenses',
+  'Indirect Expenses': 'Indirect Expenses'
+};
+
+function buildMasterMessagesFragment(groups = [], ledgers = [], settings = {}, options = {}) {
+  const companyDefaultState = settings.state_name || '';
+  const groupById = Object.fromEntries((groups || []).map(g => [g.id, g]));
+  let messages = '';
+
+  // Emit custom Parent Groups first so Tally creates nested parents before ledgers reference them
+  for (const g of groups || []) {
+    if (!g.is_custom) continue;
+    const parentName = g.tally_parent_name || (g.parent_group_id && groupById[g.parent_group_id] ? (INTERNAL_TO_TALLY_GROUP[groupById[g.parent_group_id].name] || groupById[g.parent_group_id].name) : 'Primary');
+    const grpAction = g.tally_synced ? 'Alter' : 'Create';
+    messages += `
+    <TALLYMESSAGE xmlns:UDF="TallyUDF">
+      <GROUP NAME="${escapeXml(g.name)}" ACTION="${grpAction}">
+        <NAME.LIST>
+          <NAME>${escapeXml(g.name)}</NAME>
+        </NAME.LIST>
+        <PARENT>${escapeXml(parentName === 'Primary' ? '' : parentName)}</PARENT>
+      </GROUP>
+    </TALLYMESSAGE>`;
+  }
+
+  for (const l of ledgers || []) {
+    const ledgerName = l.tally_ledger_name || l.account_name || l.name || '';
+    if (!ledgerName) continue;
+    const grp = l.group_id ? groupById[l.group_id] : null;
+    const rawParent = l.group_name || (grp ? grp.name : 'Current Assets');
+    const parentName = (grp && grp.is_custom)
+      ? grp.name
+      : (INTERNAL_TO_TALLY_GROUP[rawParent] || (grp && grp.tally_parent_name) || rawParent);
+
+    const action = options.forceAction || (l.tally_synced ? 'Alter' : 'Create');
+    const openAmt = Number(l.opening_balance || 0);
+    const drCr = l.opening_dr_cr === 'CR' ? 'CR' : 'DR';
+    const tallyOpenBal = openAmt === 0 ? '0' : (drCr === 'DR' ? `-${openAmt.toFixed(2)}` : `${openAmt.toFixed(2)}`);
+
+    const isParty = /debtor|creditor/i.test(parentName) || l.sub_type === 'debtor' || l.sub_type === 'creditor';
+    const gstin = String(l.gstin || '').trim().toUpperCase();
+    const state = String(l.state || (isParty ? companyDefaultState : '') || '').trim();
+    const phone = String(l.phone || '').trim();
+    const address = String(l.address || '').trim();
+
+    let gstDutyHead = '';
+    const sub = String(l.sub_type || '').toLowerCase();
+    const lnameLower = ledgerName.toLowerCase();
+    if (/cgst/.test(sub) || /\bcgst\b/.test(lnameLower)) gstDutyHead = 'Central Tax';
+    else if (/sgst|utgst/.test(sub) || /\bsgst\b/.test(lnameLower)) gstDutyHead = 'State Tax';
+    else if (/igst/.test(sub) || /\bigst\b/.test(lnameLower)) gstDutyHead = 'Integrated Tax';
+
+    messages += `
+    <TALLYMESSAGE xmlns:UDF="TallyUDF">
+      <LEDGER NAME="${escapeXml(ledgerName)}" ACTION="${action}">
+        <NAME.LIST>
+          <NAME>${escapeXml(ledgerName)}</NAME>
+        </NAME.LIST>
+        <PARENT>${escapeXml(parentName)}</PARENT>
+        <OPENINGBALANCE>${tallyOpenBal}</OPENINGBALANCE>
+        <ISBILLWISEON>${isParty ? 'Yes' : 'No'}</ISBILLWISEON>
+        <ISCOSTCENTRESON>No</ISCOSTCENTRESON>
+        ${state ? `<STATENAME>${escapeXml(state)}</STATENAME><COUNTRYNAME>India</COUNTRYNAME>` : ''}
+        ${phone ? `<LEDGERPHONE>${escapeXml(phone)}</LEDGERPHONE>` : ''}
+        ${address ? `<ADDRESS.LIST><ADDRESS>${escapeXml(address)}</ADDRESS></ADDRESS.LIST>` : ''}
+        ${isParty ? `<MAILINGNAME>${escapeXml(ledgerName)}</MAILINGNAME>` : ''}
+        ${isParty ? (gstin
+          ? `<PARTYGSTIN>${escapeXml(gstin)}</PARTYGSTIN><ISGSTREGISTERED>Yes</ISGSTREGISTERED><GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE>`
+          : `<ISGSTREGISTERED>No</ISGSTREGISTERED><GSTREGISTRATIONTYPE>Unregistered/Consumer</GSTREGISTRATIONTYPE>`) : ''}
+        ${gstDutyHead ? `<TAXTYPE>GST</TAXTYPE><GSTDUTYHEAD>${gstDutyHead}</GSTDUTYHEAD>` : ''}
+      </LEDGER>
+    </TALLYMESSAGE>`;
+  }
+
+  return messages;
+}
+
+/**
+ * Export all custom Parent Groups + Chart of Accounts Ledgers as a single Tally Masters XML file
+ * Automatically toggles ACTION="Create" vs ACTION="Alter" using chart_of_accounts.tally_synced.
+ */
+function buildLedgerMastersExportXml(groups = [], ledgers = [], settings = {}, options = {}) {
+  const companyName = settings.tally_company || settings.shop_name || '##SVCURRENTCOMPANY';
+  const messages = buildMasterMessagesFragment(groups, ledgers, settings, options);
+  return `<?xml version="1.0" encoding="utf-8"?>
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>All Masters</REPORTNAME>
+        <STATICVARIABLES>
+          <SVCURRENTCOMPANY>${escapeXml(companyName)}</SVCURRENTCOMPANY>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>${messages}
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>`;
+}
+
+/**
+ * Build a combined XML import containing both Masters (<GROUP>/<LEDGER>) and Vouchers (<VOUCHER>)
+ */
+function buildCombinedMasterAndVoucherXml(groups = [], ledgers = [], voucherMessagesXml = '', settings = {}, options = {}) {
+  const companyName = settings.tally_company || settings.shop_name || '##SVCURRENTCOMPANY';
+  const masterMessages = buildMasterMessagesFragment(groups, ledgers, settings, options);
+  return `<?xml version="1.0" encoding="utf-8"?>
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>All Masters</REPORTNAME>
+        <STATICVARIABLES>
+          <SVCURRENTCOMPANY>${escapeXml(companyName)}</SVCURRENTCOMPANY>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>${masterMessages}${voucherMessagesXml || ''}
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>`;
+}
+
 module.exports = {
   buildSaleVoucherXml,
   buildPurchaseVoucherXml,
   buildReceiptVoucherXml,
   buildSupplierPaymentVoucherXml,
   buildCustomerMasterLedgerXml,
+  buildLedgerMastersExportXml,
+  buildCombinedMasterAndVoucherXml,
   buildContraGPaySettlementXml,
   queryTallyVouchers,
   wrapInTallyEnvelope,
