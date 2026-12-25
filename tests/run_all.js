@@ -12,7 +12,8 @@ const SUITES = [
   { name: '08 Commercial SaaS Billing & Webhook Security (Phase 6)', file: './commercial/phase6_saas_billing.test.js' },
   { name: '09 Pre-Deploy Docker Audit & Backup Restore DR', file: './recovery/predeploy_and_backup_restore.test.js' },
   { name: '10 Live DB Read-Only Guard & Git Hygiene', file: './integration/live_db_safety_check.test.js' },
-  { name: '11 Tally Ledger Master, Custom Groups & Create/Alter XML (Phase K)', file: './connectors/phase_k_ledger_master_tally_xml.test.js' }
+  { name: '11 Tally Ledger Master, Custom Groups & Create/Alter XML (Phase K)', file: './connectors/phase_k_ledger_master_tally_xml.test.js' },
+  { name: '12 Unified Catalogue, Bulk SAC Re-categorize & GSTR-1/3B (Phase N)', file: './accounting/phase_n_unified_catalogue_gstr.test.js' }
 ];
 
 async function main() {

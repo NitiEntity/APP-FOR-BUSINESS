@@ -163,36 +163,51 @@ function buildGstr1Json(data) {
   const b2csMap = {};
   const hsnMap = {};
 
+  let includedSalesTotal = 0;
+
   for (const s of validSales) {
-    const items = itemsBySaleId[s.id] || [{
+    if (s.is_pass_through === 1) continue;
+    const rawItems = itemsBySaleId[s.id] || [{
       item_name: s.service_name || 'Service',
       sac_code: s.sac_code || '998599',
-      gst_rate: Number(s.gst_rate || 18),
+      gst_rate: Number.isFinite(Number(s.gst_rate)) ? Number(s.gst_rate) : 18,
       quantity: Number(s.quantity || 1),
       taxable_amount: Number(s.taxable_amount || 0),
       cgst_amount: Number(s.cgst_amount || 0),
       sgst_amount: Number(s.sgst_amount || 0),
       igst_amount: Number(s.igst_amount || 0),
-      line_total: Number(s.total_amount || 0)
+      line_total: Number(s.total_amount || 0),
+      is_pass_through: 0
     }];
+    const items = rawItems.filter(it => !it.is_pass_through);
+    if (items.length === 0) continue;
+
+    const saleTaxable = items.reduce((a, b) => a + Number(b.taxable_amount || 0), 0);
+    const saleCgst = items.reduce((a, b) => a + Number(b.cgst_amount || 0), 0);
+    const saleSgst = items.reduce((a, b) => a + Number(b.sgst_amount || 0), 0);
+    const saleIgst = items.reduce((a, b) => a + Number(b.igst_amount || 0), 0);
+    const saleTotal = items.length === rawItems.length
+      ? Number(s.total_amount || 0)
+      : Number((saleTaxable + saleCgst + saleSgst + saleIgst).toFixed(2));
+    includedSalesTotal += saleTotal;
 
     const ctin = (s.customer_gstin || '').trim().toUpperCase();
     const pos = String(settings.state_code || '00').padStart(2, '0');
-    const rate = items[0]?.gst_rate ?? Number(s.gst_rate || 18);
+    const rate = items[0]?.gst_rate !== undefined && items[0]?.gst_rate !== null ? Number(items[0].gst_rate) : (Number.isFinite(Number(s.gst_rate)) ? Number(s.gst_rate) : 18);
 
     if (ctin.length === 15) {
       if (!b2bMap[ctin]) b2bMap[ctin] = { ctin, inv: [] };
       b2bMap[ctin].inv.push({
         inum: s.invoice_no,
         idt: s.invoice_date,
-        val: Number(Number(s.total_amount || 0).toFixed(2)),
+        val: Number(Number(saleTotal || 0).toFixed(2)),
         pos,
         rchrg: 'N',
         inv_typ: 'R',
         itms: items.map((it, idx) => ({
           num: idx + 1,
           itm_det: {
-            rt: Number(it.gst_rate || rate),
+            rt: Number(it.gst_rate ?? rate),
             txval: Number(Number(it.taxable_amount || 0).toFixed(2)),
             iamt: Number(Number(it.igst_amount || 0).toFixed(2)),
             camt: Number(Number(it.cgst_amount || 0).toFixed(2)),
@@ -205,10 +220,10 @@ function buildGstr1Json(data) {
       if (!b2csMap[key]) {
         b2csMap[key] = { sply_ty: s.is_interstate ? 'INTER' : 'INTRA', rt: rate, typ: 'OE', pos, txval: 0, camt: 0, samt: 0, iamt: 0 };
       }
-      b2csMap[key].txval += Number(s.taxable_amount || 0);
-      b2csMap[key].camt += Number(s.cgst_amount || 0);
-      b2csMap[key].samt += Number(s.sgst_amount || 0);
-      b2csMap[key].iamt += Number(s.igst_amount || 0);
+      b2csMap[key].txval += saleTaxable;
+      b2csMap[key].camt += saleCgst;
+      b2csMap[key].samt += saleSgst;
+      b2csMap[key].iamt += saleIgst;
     }
 
     for (const it of items) {
@@ -218,7 +233,7 @@ function buildGstr1Json(data) {
         hsnMap[hKey] = {
           hsn_sc: hsnCode,
           desc: it.item_name || 'Item',
-          uqc: 'OTH',
+          uqc: it.unit ? String(it.unit).toUpperCase().slice(0, 3) : 'OTH',
           qty: 0,
           val: 0,
           txval: 0,
@@ -229,7 +244,7 @@ function buildGstr1Json(data) {
         };
       }
       hsnMap[hKey].qty += Number(it.quantity || 1);
-      hsnMap[hKey].val += Number(it.line_total || it.taxable_amount || 0);
+      hsnMap[hKey].val += Number(it.line_total || it.total_amount || it.taxable_amount || 0);
       hsnMap[hKey].txval += Number(it.taxable_amount || 0);
       hsnMap[hKey].iamt += Number(it.igst_amount || 0);
       hsnMap[hKey].camt += Number(it.cgst_amount || 0);
@@ -240,7 +255,7 @@ function buildGstr1Json(data) {
   return {
     gstin,
     fp,
-    gt: Number(validSales.reduce((acc, s) => acc + Number(s.total_amount || 0), 0).toFixed(2)),
+    gt: Number(includedSalesTotal.toFixed(2)),
     b2b: Object.values(b2bMap),
     b2cs: Object.values(b2csMap).map(r => ({
       ...r,

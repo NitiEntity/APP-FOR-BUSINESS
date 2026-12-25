@@ -255,6 +255,37 @@ function initDatabase() {
   addServiceCol('renewal_interval_days', "INTEGER DEFAULT 0");
   addServiceCol('promotional_price', "REAL DEFAULT 0.0");
   addServiceCol('service_lead_form_id', "TEXT DEFAULT ''");
+  addServiceCol('sub_category', "TEXT DEFAULT ''");
+  addServiceCol('notes', "TEXT DEFAULT ''");
+  addServiceCol('hsn_pending_verification', "INTEGER NOT NULL DEFAULT 0");
+  addServiceCol('ca_verify_note', "TEXT DEFAULT ''");
+  addServiceCol('taxable_value_basis', "TEXT NOT NULL DEFAULT 'gross'");
+  addServiceCol('is_pass_through', "INTEGER NOT NULL DEFAULT 0");
+
+  // Phase N: sale_items pass-through flag + sac_rate_history
+  try {
+    const siCols = db.prepare("PRAGMA table_info('sale_items')").all().map(c => c.name);
+    if (!siCols.includes('is_pass_through')) db.exec("ALTER TABLE sale_items ADD COLUMN is_pass_through INTEGER NOT NULL DEFAULT 0;");
+  } catch (_) {}
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS sac_rate_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL DEFAULT 1,
+      service_id INTEGER DEFAULT NULL,
+      item_name TEXT DEFAULT '',
+      old_sac_code TEXT DEFAULT '',
+      new_sac_code TEXT DEFAULT '',
+      old_gst_rate REAL DEFAULT NULL,
+      new_gst_rate REAL DEFAULT NULL,
+      old_category TEXT DEFAULT '',
+      new_category TEXT DEFAULT '',
+      reason TEXT DEFAULT '',
+      effective_from TEXT DEFAULT CURRENT_TIMESTAMP,
+      changed_by INTEGER DEFAULT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
 
   // Stock movements tracking table for physical inventory
   db.exec(`

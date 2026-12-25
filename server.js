@@ -117,6 +117,12 @@ const {
 } = require('./accountingConnectors');
 
 const {
+  ensureCatalogueSchema,
+  seedUnifiedCataloguePreset,
+  bulkRecategorizeCatalogue
+} = require('./catalogueEngine');
+
+const {
   ensureTenantAccountingSetup,
   resolveOrCreatePeriod,
   postJournalEntry,
@@ -298,6 +304,12 @@ function refreshOwnerBootstrapToken() {
 refreshOwnerBootstrapToken();
 
 // Timezone-safe local date string helper (Indian Standard Time YYYY-MM-DD)
+try {
+  ensureCatalogueSchema(rawDb);
+} catch (catInitErr) {
+  console.warn('[Server] Catalogue schema init warning:', catInitErr.message);
+}
+
 function getLocalDateString(d = new Date()) {
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, '0');
@@ -711,7 +723,10 @@ function getRequiredRoleForRoute(pathname, method) {
     pathname === '/api/accounting/cash-flow' ||
     pathname === '/api/accounting/aging'
   ) return 'manager';
-  if (pathname === '/api/reports/gst' && method === 'GET') return 'manager';
+  if ((pathname === '/api/reports/gst' || pathname === '/api/reports/gstr1' || pathname === '/api/reports/gstr3b') && method === 'GET') return 'manager';
+  if (pathname === '/api/catalogue/bulk-recategorize' && method === 'POST') return 'manager';
+  if (pathname === '/api/catalogue/sac-history' && method === 'GET') return 'manager';
+  if (pathname === '/api/catalogue/seed-preset' && method === 'POST') return 'manager';
   if (pathname === '/api/supplier-khata' || pathname.startsWith('/api/supplier-khata/')) return 'manager';
   if (pathname === '/api/bank/reconciliation' || pathname.startsWith('/api/bank/reconciliation/')) return 'manager';
   if (pathname.startsWith('/api/daybook/adjustments')) return 'manager';
@@ -2237,6 +2252,10 @@ const server = http.createServer(async (req, res) => {
         sql += ' AND item_type = "good" AND stock_quantity <= min_stock_alert';
       }
 
+      if (parsedUrl.query.pending_hsn === '1' || parsedUrl.query.pending_hsn === 'true') {
+        sql += ' AND COALESCE(hsn_pending_verification, 0) = 1';
+      }
+
       sql += ' ORDER BY item_type DESC, name ASC';
       const items = db.prepare(sql).all(...params);
 
@@ -2294,12 +2313,26 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
+      const subCategory = String(b.sub_category || '').trim();
+      const itemNotes = String(b.notes || desc || '').trim();
+      const caVerifyNote = String(b.ca_verify_note || '').trim();
+      const taxableValueBasis = b.taxable_value_basis === 'fee_only' ? 'fee_only' : 'gross';
+      const isPassThrough = b.is_pass_through ? 1 : 0;
+      const pendingHsnFlag = b.hsn_pending_verification !== undefined
+        ? (b.hsn_pending_verification ? 1 : 0)
+        : (String(hsnSac).trim().toUpperCase() === 'PENDING' ? 1 : 0);
+      const gstRateNum = (b.gst_rate !== undefined && b.gst_rate !== null && b.gst_rate !== '' && Number.isFinite(Number(b.gst_rate)))
+        ? Number(b.gst_rate)
+        : 18.0;
+
       const stmt = db.prepare(`
         INSERT INTO services (
           name, code, description, hsn_sac_code, sac_code, gst_rate, default_gross_price, purchase_price,
-          stock_quantity, min_stock_alert, unit, item_type, category, is_active
+          stock_quantity, min_stock_alert, unit, item_type, category,
+          sub_category, notes, hsn_pending_verification, ca_verify_note, taxable_value_basis, is_pass_through,
+          is_active
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
         ON CONFLICT(name) DO UPDATE SET
           code = COALESCE(excluded.code, services.code),
           description = COALESCE(excluded.description, services.description),
@@ -2313,6 +2346,12 @@ const server = http.createServer(async (req, res) => {
           unit = excluded.unit,
           item_type = excluded.item_type,
           category = excluded.category,
+          sub_category = excluded.sub_category,
+          notes = excluded.notes,
+          hsn_pending_verification = excluded.hsn_pending_verification,
+          ca_verify_note = excluded.ca_verify_note,
+          taxable_value_basis = excluded.taxable_value_basis,
+          is_pass_through = excluded.is_pass_through,
           is_active = 1
       `);
       const insRes = stmt.run(
@@ -2321,14 +2360,20 @@ const server = http.createServer(async (req, res) => {
         desc,
         hsnSac,
         hsnSac,
-        parseFloat(b.gst_rate) !== undefined ? parseFloat(b.gst_rate) : 18.0,
+        gstRateNum,
         sellingPrice,
         purchasePrice,
         parseFloat(b.stock_quantity) || 0.0,
         parseFloat(b.min_stock_alert) || 5.0,
         b.unit || defaultUnit,
         b.item_type || (isGood ? 'good' : 'service'),
-        b.category || defaultCategory
+        b.category || defaultCategory,
+        subCategory,
+        itemNotes,
+        pendingHsnFlag,
+        caVerifyNote,
+        taxableValueBasis,
+        isPassThrough
       );
 
       const itemId = insRes.lastInsertRowid;
@@ -2363,6 +2408,13 @@ const server = http.createServer(async (req, res) => {
 
       const hsnSac = b.hsn_sac_code || b.sac_code || existingItem.hsn_sac_code || existingItem.sac_code;
       const sellingPrice = b.selling_price !== undefined ? parseFloat(b.selling_price) : (b.default_gross_price !== undefined ? parseFloat(b.default_gross_price) : existingItem.default_gross_price);
+      const nextGstRate = (b.gst_rate !== undefined && b.gst_rate !== null && b.gst_rate !== '' && Number.isFinite(Number(b.gst_rate)))
+        ? Number(b.gst_rate)
+        : existingItem.gst_rate;
+      const hsnChanged = (b.hsn_sac_code || b.sac_code) && String(hsnSac).trim().toUpperCase() !== String(existingItem.sac_code || '').trim().toUpperCase();
+      const pendingHsnVal = b.hsn_pending_verification !== undefined
+        ? (b.hsn_pending_verification ? 1 : 0)
+        : ((String(hsnSac).trim() !== '' && String(hsnSac).trim().toUpperCase() !== 'PENDING') ? 0 : (existingItem.hsn_pending_verification ? 1 : 0));
 
       db.prepare(`
         UPDATE services SET
@@ -2378,6 +2430,12 @@ const server = http.createServer(async (req, res) => {
           unit = COALESCE(?, unit),
           item_type = COALESCE(?, item_type),
           category = COALESCE(?, category),
+          sub_category = COALESCE(?, sub_category),
+          notes = COALESCE(?, notes),
+          hsn_pending_verification = ?,
+          ca_verify_note = COALESCE(?, ca_verify_note),
+          taxable_value_basis = COALESCE(?, taxable_value_basis),
+          is_pass_through = COALESCE(?, is_pass_through),
           is_active = COALESCE(?, is_active)
         WHERE id = ?
       `).run(
@@ -2386,18 +2444,74 @@ const server = http.createServer(async (req, res) => {
         b.description !== undefined ? b.description.trim() : null,
         hsnSac,
         hsnSac,
-        b.gst_rate !== undefined ? parseFloat(b.gst_rate) : null,
+        nextGstRate,
         sellingPrice,
         b.purchase_price !== undefined ? parseFloat(b.purchase_price) : null,
         b.min_stock_alert !== undefined ? parseFloat(b.min_stock_alert) : null,
         b.unit || null,
         b.item_type || null,
         b.category || null,
+        b.sub_category !== undefined ? String(b.sub_category).trim() : null,
+        b.notes !== undefined ? String(b.notes).trim() : null,
+        pendingHsnVal,
+        b.ca_verify_note !== undefined ? String(b.ca_verify_note).trim() : null,
+        b.taxable_value_basis !== undefined ? (b.taxable_value_basis === 'fee_only' ? 'fee_only' : 'gross') : null,
+        b.is_pass_through !== undefined ? (b.is_pass_through ? 1 : 0) : null,
         b.is_active !== undefined ? (b.is_active ? 1 : 0) : null,
         id
       );
+
+      if (hsnChanged || nextGstRate !== existingItem.gst_rate || (b.category && b.category !== existingItem.category)) {
+        try {
+          rawDb.prepare(`
+            INSERT INTO sac_rate_history (
+              tenant_id, service_id, item_name, old_sac_code, new_sac_code,
+              old_gst_rate, new_gst_rate, old_category, new_category, reason, changed_by
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            currentUser.tenant_id, id, b.name ? b.name.trim() : existingItem.name,
+            existingItem.sac_code || '', hsnSac || '',
+            existingItem.gst_rate, nextGstRate,
+            existingItem.category || '', b.category || existingItem.category || '',
+            String(b.change_reason || 'Catalogue master updated (future entries only)'), currentUser.id
+          );
+        } catch (_) {}
+      }
+
       logAudit(db, currentUser, 'UPDATE_CATALOGUE_ITEM', 'services', id, b, req);
       return sendJson(res, 200, { success: true, message: 'Item updated successfully.' });
+    }
+
+    // Seed Unified 47-Item Service & Goods Master Preset (explicit opt-in)
+    if (pathname === '/api/catalogue/seed-preset' && method === 'POST') {
+      try {
+        const result = seedUnifiedCataloguePreset(db, rawDb, currentUser.tenant_id);
+        logAudit(db, currentUser, 'SEED_UNIFIED_CATALOGUE_PRESET', 'services', currentUser.tenant_id, result, req);
+        return sendJson(res, 200, { success: true, ...result });
+      } catch (err) {
+        return sendJson(res, 500, { success: false, error: err.message });
+      }
+    }
+
+    // Bulk Re-categorize Catalogue Items (future entries only — never alters historical GST data)
+    if (pathname === '/api/catalogue/bulk-recategorize' && method === 'POST') {
+      const b = await parseBody(req);
+      try {
+        const result = bulkRecategorizeCatalogue(db, rawDb, currentUser.tenant_id, currentUser.id, b);
+        logAudit(db, currentUser, 'BULK_RECATEGORIZE_CATALOGUE', 'services', result.itemIds.join(','), {
+          updatedCount: result.updatedCount, to_sac_code: b.to_sac_code, new_category: b.new_category, new_gst_rate: b.new_gst_rate
+        }, req);
+        return sendJson(res, 200, { success: true, ...result });
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { success: false, error: err.message });
+      }
+    }
+
+    // HSN/SAC Rate Change History
+    if (pathname === '/api/catalogue/sac-history' && method === 'GET') {
+      ensureCatalogueSchema(rawDb);
+      const history = rawDb.prepare('SELECT * FROM sac_rate_history WHERE tenant_id = ? ORDER BY id DESC LIMIT 100').all(currentUser.tenant_id);
+      return sendJson(res, 200, { success: true, history });
     }
 
     // Delete / Deactivate item
@@ -2509,9 +2623,42 @@ const server = http.createServer(async (req, res) => {
       const bankAccount = b.bank_account || settings.bank_ledger || 'Bank of Baroda';
       let notes = b.notes || (isDemo ? 'Demo / Test Transaction' : '');
 
-      const items = b.items || [];
-      if (items.length === 0) {
+      const rawItems = b.items || [];
+      if (rawItems.length === 0) {
         return sendJson(res, 400, { success: false, error: 'At least one service line item is required' });
+      }
+
+      // Enrich line items from Unified Master Catalogue (auto-filling HSN/SAC, GST Rate, Type, Unit)
+      const items = [];
+      for (const rawIt of rawItems) {
+        let catMatch = null;
+        if (rawIt.service_id) {
+          catMatch = db.prepare('SELECT * FROM services WHERE id = ? AND is_active = 1').get(parseInt(rawIt.service_id, 10));
+        } else if (rawIt.service_name) {
+          catMatch = db.prepare('SELECT * FROM services WHERE LOWER(name) = LOWER(?) AND is_active = 1 LIMIT 1').get(String(rawIt.service_name).trim());
+        }
+        if ((b.strict_catalogue === true || b.require_master_item === true) && !catMatch) {
+          return sendJson(res, 400, {
+            success: false,
+            code: 'MASTER_ITEM_REQUIRED',
+            error: `Item "${rawIt.service_name || ''}" must be selected from the Unified Master Catalogue.`
+          });
+        }
+        items.push({
+          ...rawIt,
+          service_id: rawIt.service_id || (catMatch ? catMatch.id : null),
+          service_name: catMatch ? catMatch.name : rawIt.service_name,
+          sac_code: rawIt.sac_code || rawIt.hsn_sac_code || (catMatch ? (catMatch.hsn_sac_code || catMatch.sac_code) : undefined),
+          gst_rate: (rawIt.gst_rate !== undefined && rawIt.gst_rate !== null && Number.isFinite(Number(rawIt.gst_rate)))
+            ? Number(rawIt.gst_rate)
+            : (catMatch ? Number(catMatch.gst_rate) : 18.0),
+          gross_rate: (rawIt.gross_rate !== undefined && rawIt.gross_rate !== null)
+            ? rawIt.gross_rate
+            : (rawIt.rate !== undefined ? rawIt.rate : (catMatch ? catMatch.default_gross_price : 0)),
+          item_type: rawIt.item_type || (catMatch ? catMatch.item_type : undefined),
+          unit: rawIt.unit || (catMatch ? catMatch.unit : 'Pcs'),
+          is_pass_through: rawIt.is_pass_through !== undefined ? (rawIt.is_pass_through ? 1 : 0) : (catMatch && catMatch.is_pass_through ? 1 : 0)
+        });
       }
 
       const taxRegime = String(currentUser.tax_regime || '').trim().toLowerCase();
@@ -2604,8 +2751,8 @@ const server = http.createServer(async (req, res) => {
         INSERT INTO sale_items (
           sale_id, service_id, service_name, sac_code, quantity, gross_rate,
           gst_rate, taxable_rate, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount,
-          item_type, unit
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          item_type, unit, is_pass_through
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       for (let i = 0; i < items.length; i++) {
@@ -2641,7 +2788,7 @@ const server = http.createServer(async (req, res) => {
         insertItemStmt.run(
           saleId, item.service_id || null, item.service_name, item.sac_code || (itemType === 'good' ? '9608' : '998599'),
           qty, unitRate, gstRate, taxableRate, lineTaxable, lineCgst, lineSgst, lineIgst, lineTotal,
-          itemType, itemUnit
+          itemType, itemUnit, item.is_pass_through ? 1 : 0
         );
 
         // Deduct physical inventory if item is Goods AND NOT a demo sale
@@ -2650,7 +2797,7 @@ const server = http.createServer(async (req, res) => {
           db.prepare(`
             INSERT INTO stock_movements (service_id, item_name, movement_type, quantity, unit, rate, reference_id, notes)
             VALUES (?, ?, 'SALE', ?, ?, ?, ?, 'POS Sale Invoice')
-          `).run(item.service_id, item.service_name, qty, itemUnit, grossRate, invoiceNo);
+          `).run(item.service_id, item.service_name, qty, itemUnit, unitRate, invoiceNo);
         }
       }
 
@@ -8301,24 +8448,31 @@ const server = http.createServer(async (req, res) => {
     // ==============================================================
     // 10B. GST ACCOUNTING & COMPLIANCE REPORTING (GSTR-1, GSTR-3B & HSN)
     // ==============================================================
-    if (pathname === '/api/reports/gst' && method === 'GET') {
+    if ((pathname === '/api/reports/gst' || pathname === '/api/reports/gstr1' || pathname === '/api/reports/gstr3b') && method === 'GET') {
       const fromDate = parsedUrl.query.from || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`;
       const toDate = parsedUrl.query.to || getLocalDateString();
+      const format = String(parsedUrl.query.format || 'json').toLowerCase();
 
-      // Sales in period
+      // Outward taxable sales (excluding voided/cancelled AND excluding pass-through line items from GST taxable turnover)
       const sales = db.prepare(`
-        SELECT id, invoice_no, invoice_date, customer_name, customer_gstin, customer_state,
-               is_interstate, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, payment_mode
-        FROM sales
-        WHERE invoice_date >= ? AND invoice_date <= ?
-        ORDER BY invoice_date ASC, id ASC
+        SELECT s.id, s.invoice_no, s.invoice_date, s.customer_name, s.customer_gstin, s.customer_state,
+               s.is_interstate, s.payment_mode,
+               COALESCE((SELECT SUM(si.taxable_amount) FROM sale_items si WHERE si.sale_id = s.id AND COALESCE(si.is_pass_through, 0) = 0), s.taxable_amount) as taxable_amount,
+               COALESCE((SELECT SUM(si.cgst_amount) FROM sale_items si WHERE si.sale_id = s.id AND COALESCE(si.is_pass_through, 0) = 0), s.cgst_amount) as cgst_amount,
+               COALESCE((SELECT SUM(si.sgst_amount) FROM sale_items si WHERE si.sale_id = s.id AND COALESCE(si.is_pass_through, 0) = 0), s.sgst_amount) as sgst_amount,
+               COALESCE((SELECT SUM(si.igst_amount) FROM sale_items si WHERE si.sale_id = s.id AND COALESCE(si.is_pass_through, 0) = 0), s.igst_amount) as igst_amount,
+               COALESCE((SELECT SUM(si.total_amount) FROM sale_items si WHERE si.sale_id = s.id AND COALESCE(si.is_pass_through, 0) = 0), s.total_amount) as total_amount
+        FROM sales s
+        WHERE s.invoice_date >= ? AND s.invoice_date <= ?
+          AND COALESCE(s.is_demo, 0) = 0
+        ORDER BY s.invoice_date ASC, s.id ASC
       `).all(fromDate, toDate);
 
       // B2B Sales (Registered GSTIN) vs B2C Sales (Consumer/Unregistered)
       const b2bSales = sales.filter(s => s.customer_gstin && s.customer_gstin.trim() !== '');
       const b2cSales = sales.filter(s => !s.customer_gstin || s.customer_gstin.trim() === '');
 
-      // Rate-wise breakup from sale_items
+      // Rate-wise breakup from sale_items (excluding pass-through govt fee lines)
       const rateBreakup = db.prepare(`
         SELECT si.gst_rate,
                COALESCE(SUM(si.taxable_amount), 0) as taxable_amount,
@@ -8329,13 +8483,18 @@ const server = http.createServer(async (req, res) => {
         FROM sale_items si
         JOIN sales s ON si.sale_id = s.id
         WHERE s.invoice_date >= ? AND s.invoice_date <= ?
+          AND COALESCE(s.is_demo, 0) = 0
+          AND COALESCE(si.is_pass_through, 0) = 0
         GROUP BY si.gst_rate
         ORDER BY si.gst_rate ASC
       `).all(fromDate, toDate);
 
-      // HSN/SAC summary
+      // HSN/SAC Table 12 summary grouped automatically by HSN/SAC code, UQC unit & GST rate
       const hsnSummary = db.prepare(`
-        SELECT si.sac_code, si.service_name, si.unit,
+        SELECT si.sac_code,
+               GROUP_CONCAT(DISTINCT si.service_name) as service_name,
+               COALESCE(si.unit, 'OTH') as unit,
+               si.gst_rate,
                COALESCE(SUM(si.quantity), 0) as total_quantity,
                COALESCE(SUM(si.taxable_amount), 0) as taxable_amount,
                COALESCE(SUM(si.cgst_amount), 0) as cgst_amount,
@@ -8345,44 +8504,46 @@ const server = http.createServer(async (req, res) => {
         FROM sale_items si
         JOIN sales s ON si.sale_id = s.id
         WHERE s.invoice_date >= ? AND s.invoice_date <= ?
-        GROUP BY si.sac_code, si.service_name, si.unit
+          AND COALESCE(s.is_demo, 0) = 0
+          AND COALESCE(si.is_pass_through, 0) = 0
+        GROUP BY si.sac_code, COALESCE(si.unit, 'OTH'), si.gst_rate
         ORDER BY taxable_amount DESC
       `).all(fromDate, toDate);
 
       // Outward Totals
-      const outwardTotalTaxable = sales.reduce((sum, s) => sum + s.taxable_amount, 0);
-      const outwardTotalCgst = sales.reduce((sum, s) => sum + s.cgst_amount, 0);
-      const outwardTotalSgst = sales.reduce((sum, s) => sum + s.sgst_amount, 0);
-      const outwardTotalIgst = sales.reduce((sum, s) => sum + s.igst_amount, 0);
-      const outwardTotalAmount = sales.reduce((sum, s) => sum + s.total_amount, 0);
+      const outwardTotalTaxable = round2(sales.reduce((sum, s) => sum + Number(s.taxable_amount || 0), 0));
+      const outwardTotalCgst = round2(sales.reduce((sum, s) => sum + Number(s.cgst_amount || 0), 0));
+      const outwardTotalSgst = round2(sales.reduce((sum, s) => sum + Number(s.sgst_amount || 0), 0));
+      const outwardTotalIgst = round2(sales.reduce((sum, s) => sum + Number(s.igst_amount || 0), 0));
+      const outwardTotalAmount = round2(sales.reduce((sum, s) => sum + Number(s.total_amount || 0), 0));
 
       // Purchases & Input Tax Credit (ITC)
       const itcPurchases = db.prepare(`
         SELECT id, bill_no, bill_date, vendor_name, vendor_gstin, category,
                taxable_amount, gst_rate, cgst_amount, sgst_amount, igst_amount, total_amount, itc_eligible
         FROM purchases
-        WHERE bill_date >= ? AND bill_date <= ? AND itc_eligible = 1
+        WHERE bill_date >= ? AND bill_date <= ? AND itc_eligible = 1 AND COALESCE(is_demo, 0) = 0
         ORDER BY bill_date ASC, id ASC
       `).all(fromDate, toDate);
 
-      const itcTotalTaxable = itcPurchases.reduce((sum, p) => sum + p.taxable_amount, 0);
-      const itcTotalCgst = itcPurchases.reduce((sum, p) => sum + p.cgst_amount, 0);
-      const itcTotalSgst = itcPurchases.reduce((sum, p) => sum + p.sgst_amount, 0);
-      const itcTotalIgst = itcPurchases.reduce((sum, p) => sum + p.igst_amount, 0);
-      const itcTotalAmount = itcPurchases.reduce((sum, p) => sum + p.total_amount, 0);
+      const itcTotalTaxable = round2(itcPurchases.reduce((sum, p) => sum + Number(p.taxable_amount || 0), 0));
+      const itcTotalCgst = round2(itcPurchases.reduce((sum, p) => sum + Number(p.cgst_amount || 0), 0));
+      const itcTotalSgst = round2(itcPurchases.reduce((sum, p) => sum + Number(p.sgst_amount || 0), 0));
+      const itcTotalIgst = round2(itcPurchases.reduce((sum, p) => sum + Number(p.igst_amount || 0), 0));
+      const itcTotalAmount = round2(itcPurchases.reduce((sum, p) => sum + Number(p.total_amount || 0), 0));
 
       // GSTR-3B Computation
-      const netCgstPayable = Math.max(0, outwardTotalCgst - itcTotalCgst);
-      const netSgstPayable = Math.max(0, outwardTotalSgst - itcTotalSgst);
-      const netIgstPayable = Math.max(0, outwardTotalIgst - itcTotalIgst);
-      const totalNetGstPayable = netCgstPayable + netSgstPayable + netIgstPayable;
+      const netCgstPayable = round2(Math.max(0, outwardTotalCgst - itcTotalCgst));
+      const netSgstPayable = round2(Math.max(0, outwardTotalSgst - itcTotalSgst));
+      const netIgstPayable = round2(Math.max(0, outwardTotalIgst - itcTotalIgst));
+      const totalNetGstPayable = round2(netCgstPayable + netSgstPayable + netIgstPayable);
 
-      const cgstItcBalance = Math.max(0, itcTotalCgst - outwardTotalCgst);
-      const sgstItcBalance = Math.max(0, itcTotalSgst - outwardTotalSgst);
-      const igstItcBalance = Math.max(0, itcTotalIgst - outwardTotalIgst);
-      const totalItcBalance = cgstItcBalance + sgstItcBalance + igstItcBalance;
+      const cgstItcBalance = round2(Math.max(0, itcTotalCgst - outwardTotalCgst));
+      const sgstItcBalance = round2(Math.max(0, itcTotalSgst - outwardTotalSgst));
+      const igstItcBalance = round2(Math.max(0, itcTotalIgst - outwardTotalIgst));
+      const totalItcBalance = round2(cgstItcBalance + sgstItcBalance + igstItcBalance);
 
-      return sendJson(res, 200, {
+      const reportPayload = {
         period: { from: fromDate, to: toDate },
         gstr1: {
           totalInvoices: sales.length,
@@ -8397,7 +8558,7 @@ const server = http.createServer(async (req, res) => {
             cgst: outwardTotalCgst,
             sgst: outwardTotalSgst,
             igst: outwardTotalIgst,
-            totalGst: outwardTotalCgst + outwardTotalSgst + outwardTotalIgst,
+            totalGst: round2(outwardTotalCgst + outwardTotalSgst + outwardTotalIgst),
             totalAmount: outwardTotalAmount
           }
         },
@@ -8429,7 +8590,45 @@ const server = http.createServer(async (req, res) => {
             }
           }
         }
-      });
+      };
+
+      if (format === 'csv') {
+        const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        let csv = '';
+        if (pathname === '/api/reports/gstr3b') {
+          csv = [
+            ['Section', 'Taxable Value', 'CGST', 'SGST', 'IGST', 'Total Tax'].join(','),
+            ['3.1 Outward Supplies', outwardTotalTaxable.toFixed(2), outwardTotalCgst.toFixed(2), outwardTotalSgst.toFixed(2), outwardTotalIgst.toFixed(2), (outwardTotalCgst + outwardTotalSgst + outwardTotalIgst).toFixed(2)].join(','),
+            ['4 Eligible ITC', itcTotalTaxable.toFixed(2), itcTotalCgst.toFixed(2), itcTotalSgst.toFixed(2), itcTotalIgst.toFixed(2), (itcTotalCgst + itcTotalSgst + itcTotalIgst).toFixed(2)].join(','),
+            ['6.1 Net GST Payable', '-', netCgstPayable.toFixed(2), netSgstPayable.toFixed(2), netIgstPayable.toFixed(2), totalNetGstPayable.toFixed(2)].join(',')
+          ].join('\n');
+        } else {
+          const rows = [
+            ['HSN/SAC', 'Description', 'UQC', 'Rate %', 'Total Qty', 'Taxable Value', 'CGST', 'SGST', 'IGST', 'Total Value'].join(','),
+            ...hsnSummary.map(h => [
+              csvEsc(h.sac_code), csvEsc(h.service_name), csvEsc(h.unit), Number(h.gst_rate ?? 0),
+              Number(h.total_quantity || 0).toFixed(2), Number(h.taxable_amount || 0).toFixed(2),
+              Number(h.cgst_amount || 0).toFixed(2), Number(h.sgst_amount || 0).toFixed(2),
+              Number(h.igst_amount || 0).toFixed(2), Number(h.total_amount || 0).toFixed(2)
+            ].join(','))
+          ];
+          csv = rows.join('\n');
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${pathname === '/api/reports/gstr3b' ? 'GSTR3B' : 'GSTR1_HSN'}_${fromDate}_to_${toDate}.csv"`
+        });
+        res.end(csv);
+        return;
+      }
+
+      if (pathname === '/api/reports/gstr1') {
+        return sendJson(res, 200, { period: reportPayload.period, ...reportPayload.gstr1 });
+      }
+      if (pathname === '/api/reports/gstr3b') {
+        return sendJson(res, 200, { period: reportPayload.period, ...reportPayload.gstr3b });
+      }
+      return sendJson(res, 200, reportPayload);
     }
 
     // ==============================================================
